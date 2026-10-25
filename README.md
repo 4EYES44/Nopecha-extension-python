@@ -8,7 +8,12 @@ If you omit `extension_path`, `load()` downloads `chromium_automation.zip` from 
 
 The API key stays in the process. `load()` does not call `chrome_extension_python`'s storage writer, so the key is not saved in `site-packages/chrome_extension_python/package_storage.json`.
 
-Requires Python 3.8 or newer. The package is published on [PyPI](https://pypi.org/project/nopecha-extension/).
+## Requirements
+
+- Python 3.8 or newer.
+- One browser driver, installed separately, depending on how you launch Chrome: [Botasaurus](https://github.com/omkarcloud/botasaurus) (`pip install botasaurus`), [Selenium](https://www.selenium.dev/) (`pip install selenium`), or [Playwright](https://playwright.dev/python/) (`pip install playwright && playwright install chromium`).
+
+The package is published on [PyPI](https://pypi.org/project/nopecha-extension/):
 
 ```bash
 pip install nopecha-extension
@@ -16,7 +21,14 @@ pip install nopecha-extension
 
 ## Patch the Extension Directory
 
-`extension_path` is the unpacked Automation Build directory. `update_files()` rewrites `manifest.json` when the API key differs or any captcha type is still disabled. A second call with the same key and all captcha types already enabled leaves the file unchanged and reports it under `skipped`.
+`extension_path` is the unpacked Automation Build directory — the folder that directly contains `manifest.json`. To get one, download `chromium_automation.zip` from [NopeCHA GitHub releases](https://github.com/NopeCHALLC/nopecha-extension/releases) and unzip it:
+
+```bash
+curl -LO https://github.com/NopeCHALLC/nopecha-extension/releases/latest/download/chromium_automation.zip
+unzip chromium_automation.zip -d path/to/chromium_automation
+```
+
+`update_files()` rewrites `manifest.json` when the API key differs or any captcha type is still disabled. A second call with the same key and all captcha types already enabled leaves the file unchanged and reports it under `skipped`.
 
 ```python
 import os
@@ -47,7 +59,7 @@ An empty string, a whitespace-only string, `None`, or any non-string raises `Val
 
 ## Load it in Botasaurus
 
-Install Botasaurus separately (`pip install botasaurus`). Passing the `Nopecha` instance in `extensions` makes Botasaurus call `load()`, which downloads the Automation Build if needed, patches `manifest.json`, and returns Chrome's `--load-extension` flag. `load()` raises `FileNotFoundError` when a user-supplied Extension Directory has no `manifest.json`.
+Passing the `Nopecha` instance in `extensions` makes Botasaurus call `load()`, which downloads the Automation Build if needed, patches `manifest.json`, and returns Chrome's `--load-extension` flag. `load()` raises `FileNotFoundError` when a user-supplied Extension Directory has no `manifest.json`.
 
 ```python
 import os
@@ -69,6 +81,54 @@ if __name__ == "__main__":
 
 Point `extension_path` at an unpacked Automation Build to skip the download. `load(with_command_line_option=False)` returns the Extension Directory path instead of the flag.
 
+## Load it in Selenium
+
+Pass the flag from `load()` to Chrome options:
+
+```python
+import os
+
+from selenium import webdriver
+
+from nopecha_extension import Nopecha
+
+ext = Nopecha(api_key=os.environ["NOPECHA_API_KEY"])
+
+options = webdriver.ChromeOptions()
+options.add_argument(ext.load())
+
+driver = webdriver.Chrome(options=options)
+driver.get("https://example.com/")
+```
+
+## Load it in Playwright
+
+Chromium loads extensions only in a persistent context launched in headful mode:
+
+```python
+import os
+
+from playwright.sync_api import sync_playwright
+
+from nopecha_extension import Nopecha
+
+ext = Nopecha(api_key=os.environ["NOPECHA_API_KEY"])
+extension_dir = ext.load(with_command_line_option=False)
+
+with sync_playwright() as p:
+    context = p.chromium.launch_persistent_context(
+        "",
+        channel="chromium",
+        headless=False,
+        args=[
+            f"--disable-extensions-except={extension_dir}",
+            f"--load-extension={extension_dir}",
+        ],
+    )
+    page = context.new_page()
+    page.goto("https://example.com/")
+```
+
 ## Command line
 
 The key is read from the environment or stdin, never from a positional argument. The default is a dry run: nothing is written unless `--write` is passed. `--key-env` defaults to `NOPECHA_API_KEY`.
@@ -86,3 +146,15 @@ printf '%s\n' "$NOPECHA_API_KEY" | python -m nopecha_extension.patcher path/to/c
 ```
 
 A missing environment variable prints `Environment variable NOPECHA_API_KEY is not set` to stderr and exits with status 2. The manifest is not changed.
+
+## Troubleshooting
+
+- `ValueError: api_key must be a non-empty string` — the key is `None`, empty, or whitespace. Export a real key (`export NOPECHA_API_KEY="..."`) before constructing `Nopecha`.
+- `FileNotFoundError` from `load()` — the Extension Directory you supplied has no `manifest.json`. Point `extension_path` at the folder that directly contains `manifest.json`; unzipping sometimes creates a nested folder.
+- The extension does not load in headless Chrome — Chromium's old headless mode ignores extensions. Run headful (drop `--headless` in Selenium, use `headless=False` in Playwright).
+- The Automation Build download fails — `load()` without `extension_path` fetches the zip from GitHub releases, which requires network access to `github.com`. Download `chromium_automation.zip` manually, unzip it as shown above, and pass `extension_path` instead.
+- The key is written but captchas are not solved — confirm `manifest["nopecha"]["key"]` in the Extension Directory's `manifest.json` holds your key, confirm the extension appears at `chrome://extensions`, and confirm the key is active on your NopeCHA dashboard. This package only writes the Nopecha Manifest Config; solving runs on NopeCHA's servers.
+
+## Terms of Use
+
+This package only edits local extension configuration. NopeCHA's [terms of service](https://nopecha.com/terms) still apply to your API key and usage, and the terms of any site you automate still apply to that site. Automate only sites you are authorized to test.
