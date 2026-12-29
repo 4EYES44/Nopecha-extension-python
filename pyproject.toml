@@ -54,3 +54,4 @@ core-metadata-version = "2.4"
 
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4"
+only-include = ["nopecha_extension", "tests"]
