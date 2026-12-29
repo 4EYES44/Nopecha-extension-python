@@ -76,77 +76,68 @@ class SeleniumPlaywrightHelpersTest(unittest.TestCase):
 
     def test_selenium_options_adds_flags_for_patched_absolute_path_and_returns_same_options(self):
         api_key = "selenium-helper-key"
-        with tempfile.TemporaryDirectory() as tmp:
+        with _in_temp_cwd() as tmp:
             extension_dir = Path(tmp) / "unpacked"
             extension_dir.mkdir()
             manifest_path = _make_extension(extension_dir)
-            previous = os.getcwd()
-            os.chdir(tmp)
-            try:
-                ext = Nopecha(api_key=api_key, extension_path="unpacked")
-                options = FakeChromeOptions(["--start-maximized"])
+            ext = Nopecha(api_key=api_key, extension_path="unpacked")
+            options = FakeChromeOptions(["--start-maximized"])
 
-                returned = ext.selenium_options(options)
+            returned = ext.selenium_options(options)
 
-                expected_dir = os.path.abspath("unpacked")
-                expected_arguments = [
-                    "--start-maximized",
-                    f"--disable-extensions-except={expected_dir}",
-                    f"--load-extension={expected_dir}",
-                ]
-                self.assertIs(returned, options)
-                self.assertEqual(options.arguments, expected_arguments)
-                self.assertTrue(os.path.isabs(expected_dir))
-                self._assert_manifest_patched(manifest_path, api_key)
-                self.assertEqual(
-                    (extension_dir / "popup.js").read_text(encoding="utf-8"),
-                    "apiKey: ''\n",
-                )
-            finally:
-                os.chdir(previous)
+            expected_dir = os.path.abspath("unpacked")
+            expected_arguments = [
+                "--start-maximized",
+                f"--disable-extensions-except={expected_dir}",
+                f"--load-extension={expected_dir}",
+            ]
+            self.assertIs(returned, options)
+            self.assertEqual(options.arguments, expected_arguments)
+            self.assertTrue(os.path.isabs(expected_dir))
+            self._assert_manifest_patched(manifest_path, api_key)
+            self.assertEqual(
+                (extension_dir / "popup.js").read_text(encoding="utf-8"),
+                "apiKey: ''\n",
+            )
 
     def test_playwright_args_returns_flags_for_patched_absolute_path(self):
         api_key = "playwright-helper-key"
-        with tempfile.TemporaryDirectory() as tmp:
+        with _in_temp_cwd() as tmp:
             extension_dir = Path(tmp) / "unpacked"
             extension_dir.mkdir()
             manifest_path = _make_extension(extension_dir)
-            previous = os.getcwd()
-            os.chdir(tmp)
-            try:
-                ext = Nopecha(api_key=api_key, extension_path="unpacked")
+            ext = Nopecha(api_key=api_key, extension_path="unpacked")
 
-                args = ext.playwright_args()
+            args = ext.playwright_args()
 
-                expected_dir = os.path.abspath("unpacked")
-                self.assertEqual(
-                    args,
-                    [
-                        f"--disable-extensions-except={expected_dir}",
-                        f"--load-extension={expected_dir}",
-                    ],
-                )
-                self.assertTrue(os.path.isabs(expected_dir))
-                self._assert_manifest_patched(manifest_path, api_key)
-                self.assertEqual(
-                    (extension_dir / "popup.js").read_text(encoding="utf-8"),
-                    "apiKey: ''\n",
-                )
-            finally:
-                os.chdir(previous)
+            expected_dir = os.path.abspath("unpacked")
+            self.assertEqual(
+                args,
+                [
+                    f"--disable-extensions-except={expected_dir}",
+                    f"--load-extension={expected_dir}",
+                ],
+            )
+            self.assertTrue(os.path.isabs(expected_dir))
+            self._assert_manifest_patched(manifest_path, api_key)
+            self.assertEqual(
+                (extension_dir / "popup.js").read_text(encoding="utf-8"),
+                "apiKey: ''\n",
+            )
 
     def test_helpers_download_and_patch_cached_automation_build(self):
         api_key = "cached-build-key"
         zips = [_automation_zip()]
-        fetched: list[str] = []
-
-        def fake_fetch_bytes(url: str) -> bytes:
-            fetched.append(url)
-            return zips[0]
 
         for helper in ("selenium_options", "playwright_args"):
             with self.subTest(helper=helper):
                 with _in_temp_cwd():
+                    fetched: list[str] = []
+
+                    def fake_fetch_bytes(url: str) -> bytes:
+                        fetched.append(url)
+                        return zips[0]
+
                     with patch(
                         "nopecha_extension.patcher._fetch_bytes", fake_fetch_bytes
                     ), patch(
@@ -174,7 +165,6 @@ class SeleniumPlaywrightHelpersTest(unittest.TestCase):
                         self.assertTrue(os.path.isabs(expected_dir))
                         self.assertEqual(len(fetched), 1)
                         self.assertIn("chromium_automation.zip", fetched[0])
-                fetched.clear()
 
     def test_helpers_raise_when_manifest_is_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -217,6 +207,82 @@ class SeleniumPlaywrightHelpersTest(unittest.TestCase):
                 f"--load-extension={ext.extension_absolute_path}",
             ],
         )
+
+    def test_selenium_options_merges_existing_extension_flags(self):
+        api_key = "merge-flags-key"
+        with _in_temp_cwd() as tmp:
+            extension_dir = Path(tmp) / "unpacked"
+            extension_dir.mkdir()
+            manifest_path = _make_extension(extension_dir)
+            ext = Nopecha(api_key=api_key, extension_path="unpacked")
+            options = FakeChromeOptions(
+                [
+                    "--start-maximized",
+                    "--load-extension=/old/a,/old/b",
+                    "--disable-extensions-except=/old/a",
+                ]
+            )
+
+            ext.selenium_options(options)
+
+            expected_dir = ext.extension_absolute_path
+            self.assertEqual(
+                options.arguments,
+                [
+                    "--start-maximized",
+                    f"--load-extension=/old/a,/old/b,{expected_dir}",
+                    f"--disable-extensions-except=/old/a,/old/b,{expected_dir}",
+                ],
+            )
+            self._assert_manifest_patched(manifest_path, api_key)
+
+    def test_selenium_options_is_idempotent(self):
+        api_key = "idempotent-key"
+        with _in_temp_cwd() as tmp:
+            extension_dir = Path(tmp) / "unpacked"
+            extension_dir.mkdir()
+            _make_extension(extension_dir)
+            ext = Nopecha(api_key=api_key, extension_path="unpacked")
+            options = FakeChromeOptions(["--start-maximized"])
+
+            ext.selenium_options(options)
+            first = list(options.arguments)
+            ext.selenium_options(options)
+
+            self.assertEqual(options.arguments, first)
+            self.assertEqual(
+                options.arguments,
+                [
+                    "--start-maximized",
+                    f"--disable-extensions-except={ext.extension_absolute_path}",
+                    f"--load-extension={ext.extension_absolute_path}",
+                ],
+            )
+
+    def test_selenium_options_rejects_invalid_options_before_load(self):
+        api_key = "invalid-options-key"
+        with _in_temp_cwd() as tmp:
+            extension_dir = Path(tmp) / "unpacked"
+            extension_dir.mkdir()
+            manifest_path = _make_extension(extension_dir)
+            original_manifest = manifest_path.read_text(encoding="utf-8")
+            ext = Nopecha(api_key=api_key, extension_path="unpacked")
+            invalid_options = [None, object()]
+            non_callable = FakeChromeOptions()
+            non_callable.add_argument = None
+            invalid_options.append(non_callable)
+
+            with patch.object(ext, "download", side_effect=AssertionError("download must not be called")), patch.object(
+                ext, "load", side_effect=AssertionError("load must not be called")
+            ):
+                for options in invalid_options:
+                    with self.subTest(options=options):
+                        with self.assertRaisesRegex(
+                            TypeError,
+                            "options must provide a callable add_argument\\(argument\\) method",
+                        ):
+                            ext.selenium_options(options)
+            self.assertEqual(manifest_path.read_text(encoding="utf-8"), original_manifest)
 
 
 if __name__ == "__main__":

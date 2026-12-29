@@ -216,17 +216,82 @@ def _with_nopecha_config(
 
 
 class _OptionsLike(Protocol):
-    def add_argument(self, argument: str) -> Any: ...
+    def add_argument(self, argument: str, /) -> Any: ...
 
 
-T = TypeVar("T", bound=_OptionsLike)
+_OptionsT = TypeVar("_OptionsT", bound=_OptionsLike)
+
+_LOAD_EXTENSION_FLAG = "--load-extension"
+_DISABLE_EXTENSIONS_FLAG = "--disable-extensions-except"
 
 
 def _extension_load_args(extension_dir: str) -> list[str]:
     return [
-        f"--disable-extensions-except={extension_dir}",
-        f"--load-extension={extension_dir}",
+        f"{_DISABLE_EXTENSIONS_FLAG}={extension_dir}",
+        f"{_LOAD_EXTENSION_FLAG}={extension_dir}",
     ]
+
+
+def _validated_add_argument(options: object) -> Any:
+    add_argument = getattr(options, "add_argument", None)
+    if not callable(add_argument):
+        raise TypeError("options must provide a callable add_argument(argument) method")
+    return add_argument
+
+
+def _comma_paths(value: str) -> list[str]:
+    return [path.strip() for path in value.split(",") if path.strip()]
+
+
+def _merged_extension_paths(arguments: list[Any], extension_dir: str) -> list[str]:
+    paths: list[str] = []
+    prefixes = (f"{_DISABLE_EXTENSIONS_FLAG}=", f"{_LOAD_EXTENSION_FLAG}=")
+    for argument in arguments:
+        if not isinstance(argument, str):
+            continue
+        for prefix in prefixes:
+            if argument.startswith(prefix):
+                for path in _comma_paths(argument[len(prefix):]):
+                    if path not in paths:
+                        paths.append(path)
+    if extension_dir not in paths:
+        paths.append(extension_dir)
+    return paths
+
+
+def _apply_extension_arguments(
+    options: _OptionsT, extension_dir: str, add_argument: Any
+) -> None:
+    arguments = getattr(options, "arguments", None)
+    if not isinstance(arguments, list):
+        for argument in _extension_load_args(extension_dir):
+            add_argument(argument)
+        return
+
+    merged = _merged_extension_paths(arguments, extension_dir)
+    flags = {
+        _DISABLE_EXTENSIONS_FLAG: f"{_DISABLE_EXTENSIONS_FLAG}={','.join(merged)}",
+        _LOAD_EXTENSION_FLAG: f"{_LOAD_EXTENSION_FLAG}={','.join(merged)}",
+    }
+    backing_list = getattr(options, "arguments", None) is arguments
+    existing: dict[str, int] = {}
+    for index, argument in enumerate(arguments):
+        if not isinstance(argument, str):
+            continue
+        for name in flags:
+            if name not in existing and argument.startswith(f"{name}="):
+                existing[name] = index
+    for name, flag in flags.items():
+        if name in existing and backing_list:
+            arguments[existing[name]] = flag
+        elif name in existing:
+            if flag not in arguments:
+                add_argument(flag)
+        elif backing_list:
+            arguments.append(flag)
+        else:
+            if flag not in arguments:
+                add_argument(flag)
 
 
 def _manifest_read_error(exc: Exception) -> str:
@@ -442,11 +507,11 @@ class Nopecha(Extension):
         extension_dir = self.load(with_command_line_option=False)
         return _extension_load_args(extension_dir)
 
-    def selenium_options(self, options: T) -> T:
+    def selenium_options(self, options: _OptionsT) -> _OptionsT:
         """Add Selenium Chrome options that load the patched Extension Directory."""
+        add_argument = _validated_add_argument(options)
         extension_dir = self.load(with_command_line_option=False)
-        for argument in _extension_load_args(extension_dir):
-            options.add_argument(argument)
+        _apply_extension_arguments(options, extension_dir, add_argument)
         return options
 
 
