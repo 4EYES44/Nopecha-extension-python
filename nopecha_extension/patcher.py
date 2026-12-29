@@ -16,6 +16,7 @@ from chrome_extension_python import Extension, File, relative_path
 __all__ = ["Nopecha", "NopechaSettings", "PatchReport", "main"]
 
 _MANIFEST_NAME = "manifest.json"
+_API_KEY_ENV_VAR = "NOPECHA_API_KEY"
 _MANIFEST_READ_ERRORS = (OSError, UnicodeError, json.JSONDecodeError, TypeError)
 _AUTOMATION_ZIP_LATEST = (
     "https://github.com/NopeCHALLC/nopecha-extension/releases/latest/download/"
@@ -140,7 +141,7 @@ def _extract_zip(payload: bytes, dest: str) -> None:
         archive.extractall(dest)
 
 
-def _validated_api_key(api_key: str) -> str:
+def _validated_api_key(api_key: object) -> str:
     if isinstance(api_key, str) and api_key.strip() != "":
         return api_key
     raise ValueError("api_key must be a non-empty string")
@@ -206,17 +207,20 @@ class Nopecha(Extension):
 
     When no Extension Directory is supplied, ``load()`` downloads
     ``chromium_automation.zip`` into ``extensions/NopeCHA``.
+
+    If ``api_key`` is omitted or ``None``, the key is read from the
+    ``NOPECHA_API_KEY`` environment variable.
     """
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None = None,
         extension_path: str | os.PathLike[str] | None = None,
         version: str | None = None,
         extension_id: str = "dknlfmjaanfblgfdfebhijalfmhmjjjo",
         extension_name: str = "NopeCHA",
     ) -> None:
-        key = _validated_api_key(api_key)
+        key = _validated_api_key(os.environ.get(_API_KEY_ENV_VAR) if api_key is None else api_key)
         self._user_supplied_path = False
         self._count_path_as_user_supplied = False
         super().__init__(
@@ -393,8 +397,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--key-env",
-        default="NOPECHA_API_KEY",
-        help="Environment variable holding the API key (default: NOPECHA_API_KEY)",
+        default=_API_KEY_ENV_VAR,
+        help=f"Environment variable holding the API key (default: {_API_KEY_ENV_VAR})",
     )
     parser.add_argument(
         "--key-stdin",

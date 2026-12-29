@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from chrome_extension_python.package_storage import PackageStorage, get_cache_file_path
 
@@ -111,24 +112,66 @@ class AutomationManifestKeyTest(unittest.TestCase):
 
     def test_rejected_api_keys_raise_before_any_write(self):
         rejected = ["", "   ", "\n\t", None, 123, b"sub_test_key"]
-        with tempfile.TemporaryDirectory() as tmp:
-            extension_dir = Path(tmp)
-            manifest_path = self._make_extension(extension_dir)
-            original = manifest_path.read_bytes()
-            for api_key in rejected:
-                with self.subTest(api_key=api_key):
-                    with self.assertRaises(ValueError):
-                        Nopecha(api_key=api_key, extension_path=extension_dir)
-                    self.assertEqual(manifest_path.read_bytes(), original)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("NOPECHA_API_KEY", None)
+            with tempfile.TemporaryDirectory() as tmp:
+                extension_dir = Path(tmp)
+                manifest_path = self._make_extension(extension_dir)
+                original = manifest_path.read_bytes()
+                for api_key in rejected:
+                    with self.subTest(api_key=api_key):
+                        with self.assertRaises(ValueError):
+                            Nopecha(api_key=api_key, extension_path=extension_dir)
+                        self.assertEqual(manifest_path.read_bytes(), original)
 
-            ext = Nopecha(api_key="valid-key", extension_path=extension_dir)
-            for api_key in ["", "   ", "\n\t", 123, b"sub_test_key"]:
-                with self.subTest(patch_api_key=api_key):
+                ext = Nopecha(api_key="valid-key", extension_path=extension_dir)
+                for api_key in ["", "   ", "\n\t", 123, b"sub_test_key"]:
+                    with self.subTest(patch_api_key=api_key):
+                        with self.assertRaises(ValueError):
+                            ext.update_files(api_key=api_key)
+                        with self.assertRaises(ValueError):
+                            ext.quick_patch_file("manifest.json", api_key=api_key)
+                        self.assertEqual(manifest_path.read_bytes(), original)
+
+    def test_api_key_falls_back_to_environment_variable(self):
+        with patch.dict(os.environ, {"NOPECHA_API_KEY": "env-key"}):
+            ext = Nopecha()
+        self.assertEqual(ext.api_key, "env-key")
+
+    def test_explicit_api_key_takes_precedence_over_environment_variable(self):
+        with patch.dict(os.environ, {"NOPECHA_API_KEY": "env-key"}):
+            ext = Nopecha(api_key="explicit-key")
+        self.assertEqual(ext.api_key, "explicit-key")
+
+    def test_missing_or_blank_environment_variable_raises(self):
+        for env in ({}, {"NOPECHA_API_KEY": ""}, {"NOPECHA_API_KEY": "   \n\t"}):
+            with self.subTest(env=env):
+                with patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("NOPECHA_API_KEY", None)
+                    os.environ.update(env)
                     with self.assertRaises(ValueError):
-                        ext.update_files(api_key=api_key)
+                        Nopecha()
+
+    def test_explicit_blank_api_key_raises_even_when_environment_variable_is_set(self):
+        for api_key in ("", "   ", "\n\t", 123, b"sub_test_key"):
+            with self.subTest(api_key=api_key):
+                with patch.dict(os.environ, {"NOPECHA_API_KEY": "env-key"}):
                     with self.assertRaises(ValueError):
-                        ext.quick_patch_file("manifest.json", api_key=api_key)
-                    self.assertEqual(manifest_path.read_bytes(), original)
+                        Nopecha(api_key=api_key)
+
+    def test_none_api_key_falls_back_to_environment_variable_on_update(self):
+        api_key = "env-write-key"
+        with patch.dict(os.environ, {"NOPECHA_API_KEY": api_key}):
+            with tempfile.TemporaryDirectory() as tmp:
+                extension_dir = Path(tmp)
+                manifest_path = self._make_extension(extension_dir)
+                ext = Nopecha(api_key=None, extension_path=extension_dir)
+                report = ext.update_files()
+                written = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(ext.api_key, api_key)
+        self.assertEqual(report["modified"], ["manifest.json"])
+        self.assertEqual(report["errors"], [])
+        self._assert_other_settings_preserved(written, api_key)
 
     def test_spaced_key_is_stored_without_stripping(self):
         api_key = "  sub_test_key  "
