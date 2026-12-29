@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Mapping
 from io import BytesIO
 from typing import Any, List, Protocol, TypedDict, TypeVar
@@ -31,6 +32,11 @@ _AUTOMATION_ZIP_TAG = (
 _LATEST_RELEASE_API = (
     "https://api.github.com/repos/NopeCHALLC/nopecha-extension/releases/latest"
 )
+_VERSION_TAG_FORBIDDEN = frozenset("/\\?#")
+
+
+class AutomationBuildExtractError(ValueError):
+    """Raised when the downloaded Automation Build archive is corrupt or unsafe."""
 
 
 class NopechaSettings(TypedDict, total=False):
@@ -134,13 +140,24 @@ def _extract_zip(payload: bytes, dest: str) -> None:
     try:
         archive = ZipFile(BytesIO(payload))
     except BadZipFile as exc:
-        raise ValueError("Automation Build download is not a valid zip") from exc
-    with archive:
-        for info in archive.infolist():
-            target = os.path.abspath(os.path.join(dest, info.filename))
-            if target != dest and not target.startswith(dest + os.sep):
-                raise ValueError(f"unsafe path in Automation Build zip: {info.filename}")
-        archive.extractall(dest)
+        raise AutomationBuildExtractError(
+            "Automation Build download is not a valid zip"
+        ) from exc
+    try:
+        with archive:
+            for info in archive.infolist():
+                target = os.path.abspath(os.path.join(dest, info.filename))
+                if target != dest and not target.startswith(dest + os.sep):
+                    raise AutomationBuildExtractError(
+                        f"unsafe path in Automation Build zip: {info.filename}"
+                    )
+            archive.extractall(dest)
+    except AutomationBuildExtractError:
+        raise
+    except Exception as exc:
+        raise AutomationBuildExtractError(
+            f"Failed to extract Automation Build zip: {exc}"
+        ) from exc
 
 
 def _validated_api_key(api_key: object) -> str:
@@ -196,7 +213,9 @@ def _nopecha_config_matches(
     overrides: Mapping[str, Any] | None = None,
 ) -> bool:
     expected = _apply_nopecha_settings(settings, api_key, overrides)
-    return json.dumps(settings, sort_keys=True) == json.dumps(expected, sort_keys=True)
+    return json.dumps(settings, sort_keys=True, allow_nan=False) == json.dumps(
+        expected, sort_keys=True, allow_nan=False
+    )
 
 
 def _with_nopecha_config(
@@ -292,6 +311,114 @@ def _apply_extension_arguments(
         else:
             if flag not in arguments:
                 add_argument(flag)
+
+
+def _validated_version_tag(version: str | None) -> str:
+    if not isinstance(version, str):
+        return ""
+    tag = _normalized_version(version)
+    if not tag:
+        return ""
+    if (
+        tag in {".", ".."}
+        or ".." in tag
+        or any(
+            char in _VERSION_TAG_FORBIDDEN or char.isspace() for char in tag
+        )
+    ):
+        raise ValueError(f"Invalid version tag: {tag!r}")
+    return tag
+
+
+def _automation_zip_url_for_version(version: str | None) -> str:
+    tag = _validated_version_tag(version)
+    if tag:
+        return _AUTOMATION_ZIP_TAG.format(tag=tag)
+    return _AUTOMATION_ZIP_LATEST
+
+
+def _normalized_realpath(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _is_same_or_ancestor(path: str, other: str) -> bool:
+    normalized_path = _normalized_realpath(path)
+    normalized_other = _normalized_realpath(other)
+    if normalized_path == normalized_other:
+        return True
+    prefix = normalized_path
+    if not prefix.endswith(os.sep):
+        prefix += os.sep
+    return normalized_other.startswith(prefix)
+
+
+def _validate_download_destination(absolute: str, force: bool) -> None:
+    if os.path.islink(absolute):
+        raise ValueError(f"Refusing to download into symlink: {absolute}")
+    if os.path.lexists(absolute) and not os.path.isdir(absolute):
+        raise ValueError(f"Refusing to overwrite existing file: {absolute}")
+    if os.path.dirname(absolute) == absolute:
+        raise ValueError(f"Refusing to download into filesystem root: {absolute}")
+    if _is_same_or_ancestor(absolute, os.getcwd()):
+        raise ValueError(
+            f"Refusing to overwrite current working directory or its ancestor: {absolute}"
+        )
+    home = os.path.expanduser("~")
+    if home and home != "~" and _normalized_realpath(absolute) == _normalized_realpath(home):
+        raise ValueError(f"Refusing to overwrite home directory: {absolute}")
+    if os.path.isdir(absolute) and not force:
+        entries = os.listdir(absolute)
+        manifest = os.path.join(absolute, _MANIFEST_NAME)
+        if entries and not os.path.isfile(manifest):
+            raise ValueError(
+                f"Refusing to overwrite non-empty directory without {_MANIFEST_NAME}: "
+                f"{absolute} (use --force to overwrite)"
+            )
+
+
+def _replace_downloaded_directory(staging: str, dest: str) -> None:
+    if not os.path.lexists(dest):
+        os.replace(staging, dest)
+        return
+    backup = tempfile.mkdtemp(prefix=".nopecha-backup-", dir=os.path.dirname(dest))
+    os.rmdir(backup)
+    os.replace(dest, backup)
+    try:
+        os.replace(staging, dest)
+    except BaseException:
+        try:
+            os.replace(backup, dest)
+        except OSError:
+            pass
+        raise
+    shutil.rmtree(backup, ignore_errors=True)
+
+
+def download_automation_build(
+    dest: str | os.PathLike[str],
+    version: str | None = None,
+    force: bool = False,
+) -> str:
+    """Download and extract the Automation Build zip into ``dest``.
+
+    The archive is extracted into a temporary staging directory and replaces
+    ``dest`` only after extraction succeeds, so a bad archive leaves an existing
+    directory intact. Return the absolute destination path.
+    """
+    url = _automation_zip_url_for_version(version)
+    absolute = os.path.abspath(os.fspath(dest))
+    _validate_download_destination(absolute, force)
+    payload = _fetch_bytes(url)
+    parent = os.path.dirname(absolute)
+    os.makedirs(parent, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".nopecha-download-", dir=parent)
+    try:
+        _extract_zip(payload, staging)
+        _replace_downloaded_directory(staging, absolute)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return absolute
 
 
 def _manifest_read_error(exc: Exception) -> str:
@@ -461,21 +588,15 @@ class Nopecha(Extension):
         return _normalized_version(cached) != _normalized_version(self._desired_tag())
 
     def _automation_zip_url(self) -> str:
-        tag = self._pinned_release_tag()
-        if tag is not None:
-            return _AUTOMATION_ZIP_TAG.format(tag=tag)
-        return _AUTOMATION_ZIP_LATEST
+        return _automation_zip_url_for_version(self.version)
 
     def download(self) -> None:
         """Fetch the Automation Build zip into the Extension Directory cache."""
         if self._user_supplied_path:
             return
-        payload = _fetch_bytes(self._automation_zip_url())
-        dest = self.extension_absolute_path
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
-        os.makedirs(dest, exist_ok=True)
-        _extract_zip(payload, dest)
+        download_automation_build(
+            self.extension_absolute_path, self.version, force=True
+        )
 
     def load(self, with_command_line_option: bool = True) -> str:
         """Patch ``manifest.json`` and return the Chrome load flag.
