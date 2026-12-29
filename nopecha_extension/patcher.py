@@ -6,7 +6,7 @@ import os
 import shutil
 import sys
 from io import BytesIO
-from typing import Any, TypedDict
+from typing import Any, List, TypedDict
 from zipfile import BadZipFile, ZipFile
 
 from requests import get as http_get
@@ -31,39 +31,73 @@ _LATEST_RELEASE_API = (
 
 
 class NopechaSettings(TypedDict, total=False):
-    """Known fields in the ``manifest["nopecha"]`` settings object."""
+    """Known fields in the ``manifest["nopecha"]`` settings object.
 
+    Mirrors the Automation Build v0.6.1 schema. Cast the manifest settings
+    dict when you want type-checked access::
+
+        from typing import Any, cast
+
+        from nopecha_extension import NopechaSettings
+
+        manifest: dict[str, Any] = ...
+        settings = cast(NopechaSettings, manifest["nopecha"])
+        key = settings["key"]
+    """
+
+    _version: int
     key: str
-    keys: list[str]
+    keys: List[str]
     enabled: bool
-    disabled_hosts: list[str]
-    hcaptcha_auto_open: bool
-    hcaptcha_auto_solve: bool
-    recaptcha_auto_open: bool
-    recaptcha_auto_solve: bool
+    disabled_hosts: List[str]
+    input_method: str
+    hook_method: str
+    mouse_speed: str
+    mouse_visualization: bool
     awscaptcha_auto_open: bool
     awscaptcha_auto_solve: bool
-    funcaptcha_auto_open: bool
-    funcaptcha_auto_solve: bool
+    awscaptcha_solve_delay_time: int
+    awscaptcha_solve_delay: bool
     geetest_auto_open: bool
     geetest_auto_solve: bool
+    geetest_solve_delay_time: int
+    geetest_solve_delay: bool
+    funcaptcha_auto_open: bool
+    funcaptcha_auto_solve: bool
+    funcaptcha_solve_delay_time: int
+    funcaptcha_solve_delay: bool
+    hcaptcha_auto_open: bool
+    hcaptcha_auto_solve: bool
+    hcaptcha_solve_delay_time: int
+    hcaptcha_solve_delay: bool
     lemincaptcha_auto_open: bool
     lemincaptcha_auto_solve: bool
-    perimeterx_auto_open: bool
+    lemincaptcha_solve_delay_time: int
+    lemincaptcha_solve_delay: bool
     perimeterx_auto_solve: bool
-    textcaptcha_auto_open: bool
+    perimeterx_solve_delay_time: int
+    perimeterx_solve_delay: bool
+    recaptcha_auto_open: bool
+    recaptcha_auto_solve: bool
+    recaptcha_solve_delay_time: int
+    recaptcha_solve_delay: bool
     textcaptcha_auto_solve: bool
-    turnstile_auto_open: bool
+    textcaptcha_image_selector: str
+    textcaptcha_input_selector: str
+    textcaptcha_math_expression: bool
+    textcaptcha_solve_delay_time: int
+    textcaptcha_solve_delay: bool
     turnstile_auto_solve: bool
-    hcaptcha_solve_delay_time: int
+    turnstile_solve_delay_time: int
+    turnstile_solve_delay: bool
 
 
 class PatchReport(TypedDict):
     """Result of patching the Automation Build manifest."""
 
-    modified: list[str]
-    skipped: list[str]
-    errors: list[str]
+    modified: List[str]
+    skipped: List[str]
+    errors: List[str]
 
 
 def _fetch_bytes(url: str) -> bytes:
