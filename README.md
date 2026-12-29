@@ -1,5 +1,8 @@
 # Nopecha Extension Python
 
+[![PyPI version](https://img.shields.io/pypi/v/nopecha-extension.svg)](https://pypi.org/project/nopecha-extension/)
+[![test-and-build](https://github.com/4EYES44/Nopecha-extension-python/actions/workflows/main.yml/badge.svg)](https://github.com/4EYES44/Nopecha-extension-python/actions/workflows/main.yml)
+
 Write a NopeCHA API key into an unpacked [Automation Build](https://developers.nopecha.com/guides/extension_advanced/#automation-build) (`chromium_automation.zip`).
 
 The Automation Build reads its key from the Nopecha Manifest Config, `manifest["nopecha"]["key"]` in `manifest.json`. This package sets that field, turns on every captcha `*_auto_solve` and `*_auto_open` flag, and sets `enabled` to `true`. It leaves the rest of the Nopecha Manifest Config alone, including delay times and selectors, and it never rewrites the top-level `"key"` (the Chrome extension public key). It does not modify JavaScript or HTML, and it does not download the Web Store CRX.

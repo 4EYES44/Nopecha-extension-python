@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3", "wheel"]
 build-backend = "setuptools.build_meta"
 
 
@@ -8,14 +8,44 @@ name = "nopecha-extension"
 version = "0.0.3"
 description = "Write a NopeCHA API key into the Automation Build manifest.json."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name="4EYES", email="erererer1967@gmail.com" }
+]
+keywords = [
+    "nopecha",
+    "captcha",
+    "chrome-extension",
+    "automation",
+    "botasaurus",
+    "selenium",
+    "playwright",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 requires-python = ">=3.8"
 dependencies = [
     "chrome_extension_python>=1.0.0",
     "requests>=2.20.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/4EYES44/Nopecha-extension-python"
+Repository = "https://github.com/4EYES44/Nopecha-extension-python"
+Issues = "https://github.com/4EYES44/Nopecha-extension-python/issues"
 
 
 [tool.setuptools]
