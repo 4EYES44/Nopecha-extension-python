@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=77.0.3", "wheel"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 
 [project]
@@ -48,8 +48,9 @@ Repository = "https://github.com/4EYES44/Nopecha-extension-python"
 Issues = "https://github.com/4EYES44/Nopecha-extension-python/issues"
 
 
-[tool.setuptools]
-package-dir = {"" = "."}
+[tool.hatch.build.targets.wheel]
+packages = ["nopecha_extension"]
+core-metadata-version = "2.4"
 
-[tool.setuptools.packages.find]
-include = ["nopecha_extension*"]
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
