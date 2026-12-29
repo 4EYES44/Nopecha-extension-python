@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import shutil
 import sys
+from collections.abc import Mapping
 from io import BytesIO
 from typing import Any, List, TypedDict
 from zipfile import BadZipFile, ZipFile
@@ -147,6 +149,22 @@ def _validated_api_key(api_key: object) -> str:
     raise ValueError("api_key must be a non-empty string")
 
 
+def _validated_settings(settings: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if settings is None:
+        return None
+    if not isinstance(settings, Mapping):
+        raise TypeError("settings must be a mapping")
+    if any(not isinstance(key, str) for key in settings):
+        raise TypeError("settings keys must be strings")
+    try:
+        encoded = json.dumps(dict(settings), allow_nan=False)
+    except TypeError as exc:
+        raise TypeError(f"settings must be JSON-serializable: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"settings must be JSON-serializable: {exc}") from exc
+    return json.loads(encoded)
+
+
 def _is_captcha_toggle(name: str) -> bool:
     return name.endswith("_auto_solve") or name.endswith("_auto_open")
 
@@ -160,30 +178,40 @@ def _with_captcha_types_enabled(settings: dict[str, Any]) -> dict[str, Any]:
     return updated
 
 
-def _nopecha_config_matches(settings: dict[str, Any], api_key: str) -> bool:
-    if settings.get("key") != api_key or settings.get("enabled") is not True:
-        return False
-    return all(
-        value is True
-        for name, value in settings.items()
-        if _is_captcha_toggle(name)
-    )
+def _apply_nopecha_settings(
+    settings: dict[str, Any],
+    api_key: str,
+    overrides: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    updated = _with_captcha_types_enabled(settings)
+    if overrides:
+        updated.update(copy.deepcopy(dict(overrides)))
+    updated["key"] = api_key
+    return updated
 
 
-def _with_nopecha_config(manifest: dict[str, Any], api_key: str) -> dict[str, Any] | None:
+def _nopecha_config_matches(
+    settings: dict[str, Any],
+    api_key: str,
+    overrides: Mapping[str, Any] | None = None,
+) -> bool:
+    expected = _apply_nopecha_settings(settings, api_key, overrides)
+    return json.dumps(settings, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def _with_nopecha_config(
+    manifest: dict[str, Any],
+    api_key: str,
+    overrides: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
     nopecha_settings = manifest.get("nopecha")
-    if isinstance(nopecha_settings, dict) and _nopecha_config_matches(nopecha_settings, api_key):
-        return None
-
     if not isinstance(nopecha_settings, dict):
         nopecha_settings = {}
-    else:
-        nopecha_settings = dict(nopecha_settings)
-    nopecha_settings = _with_captcha_types_enabled(nopecha_settings)
-    nopecha_settings["key"] = api_key
+    elif _nopecha_config_matches(nopecha_settings, api_key, overrides):
+        return None
 
     updated = dict(manifest)
-    updated["nopecha"] = nopecha_settings
+    updated["nopecha"] = _apply_nopecha_settings(nopecha_settings, api_key, overrides)
     return updated
 
 
@@ -202,8 +230,10 @@ class Nopecha(Extension):
 
     The key is written to the Nopecha Manifest Config, ``manifest["nopecha"]["key"]``,
     and every captcha ``*_auto_solve`` / ``*_auto_open`` flag is turned on.
-    It is not passed into ``chrome_extension_python``, so ``load()`` does not
-    persist it in ``package_storage.json``.
+    Optional ``settings`` are merged on top of those defaults into
+    ``manifest["nopecha"]``; unknown keys are preserved and ``key`` still comes
+    from ``api_key``. It is not passed into ``chrome_extension_python``, so
+    ``load()`` does not persist it in ``package_storage.json``.
 
     When no Extension Directory is supplied, ``load()`` downloads
     ``chromium_automation.zip`` into ``extensions/NopeCHA``.
@@ -219,8 +249,10 @@ class Nopecha(Extension):
         version: str | None = None,
         extension_id: str = "dknlfmjaanfblgfdfebhijalfmhmjjjo",
         extension_name: str = "NopeCHA",
+        settings: Mapping[str, Any] | None = None,
     ) -> None:
         key = _validated_api_key(os.environ.get(_API_KEY_ENV_VAR) if api_key is None else api_key)
+        self.settings = _validated_settings(settings)
         self._user_supplied_path = False
         self._count_path_as_user_supplied = False
         super().__init__(
@@ -269,7 +301,9 @@ class Nopecha(Extension):
 
     def _manifest_for_write(self, api_key: str | None) -> dict[str, Any] | None:
         key = self._api_key_for_patch(api_key)
-        return _with_nopecha_config(self._read_manifest(_MANIFEST_NAME), key)
+        return _with_nopecha_config(
+            self._read_manifest(_MANIFEST_NAME), key, self.settings
+        )
 
     def _plan_update(self, api_key: str | None) -> tuple[PatchReport, dict[str, Any] | None]:
         report: PatchReport = {"modified": [], "skipped": [], "errors": []}
@@ -285,11 +319,12 @@ class Nopecha(Extension):
         return report, updated
 
     def update_files(self, api_key: str | None = None) -> PatchReport:
-        """Write the API key and enable captcha types in ``manifest.json``.
+        """Write the API key, enable captcha types, and apply ``settings``.
 
-        A matching key with every captcha type already enabled leaves the file
-        untouched. ``manifest.json`` is listed in ``modified`` only after a
-        successful write.
+        ``settings`` is applied on top of the default auto-enable toggles.
+        A manifest that already matches the desired configuration leaves the
+        file untouched. ``manifest.json`` is listed in ``modified`` only after
+        a successful write.
         """
         report, updated = self._plan_update(api_key)
         if updated is None:
@@ -309,7 +344,9 @@ class Nopecha(Extension):
             return False
         key = self._api_key_for_patch(api_key)
         try:
-            updated = _with_nopecha_config(self._read_manifest(relative_manifest_path), key)
+            updated = _with_nopecha_config(
+                self._read_manifest(relative_manifest_path), key, self.settings
+            )
             if updated is not None:
                 self._write_manifest(updated, relative_manifest_path)
         except _MANIFEST_READ_ERRORS:
