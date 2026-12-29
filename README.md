@@ -7,6 +7,15 @@ Write a NopeCHA API key into an unpacked [Automation Build](https://developers.n
 
 The Automation Build reads its key from the Nopecha Manifest Config, `manifest["nopecha"]["key"]` in `manifest.json`. This package sets that field, turns on every captcha `*_auto_solve` and `*_auto_open` flag, and sets `enabled` to `true`. It leaves the rest of the Nopecha Manifest Config alone, including delay times and selectors, and it never rewrites the top-level `"key"` (the Chrome extension public key). It does not modify JavaScript or HTML, and it does not download the Web Store CRX.
 
+Pass `settings` to override or extend the defaults in `manifest["nopecha"]`. `settings` is applied last, so you can disable a solver or the extension itself, set `disabled_hosts`, or write keys this package does not know about. `manifest["nopecha"]["key"]` still comes from `api_key`.
+
+```python
+ext = Nopecha(
+    api_key=os.environ["NOPECHA_API_KEY"],
+    settings={"hcaptcha_auto_solve": True, "disabled_hosts": ["example.com"]},
+)
+```
+
 If you omit `extension_path`, `load()` downloads `chromium_automation.zip` from NopeCHA GitHub releases into `extensions/NopeCHA` and re-downloads when `manifest["version_name"]` differs from the latest release tag. Pass `version="0.6.1"` to pin a tag. A user-supplied Extension Directory is never overwritten by a download.
 
 The API key stays in the process. `load()` does not call `chrome_extension_python`'s storage writer, so the key is not saved in `site-packages/chrome_extension_python/package_storage.json`.
@@ -31,7 +40,7 @@ curl -LO https://github.com/NopeCHALLC/nopecha-extension/releases/latest/downloa
 unzip chromium_automation.zip -d path/to/chromium_automation
 ```
 
-`update_files()` rewrites `manifest.json` when the API key differs or any captcha type is still disabled. A second call with the same key and all captcha types already enabled leaves the file unchanged and reports it under `skipped`.
+`update_files()` rewrites `manifest.json` when the API key differs, any captcha type is still disabled, or `settings` changes the resulting config. A second call with the same result leaves the file unchanged and reports it under `skipped`.
 
 ```python
 from nopecha_extension import Nopecha
@@ -55,7 +64,7 @@ A changed key produces:
 }
 ```
 
-If `api_key` is omitted or `api_key=None`, it falls back to the `NOPECHA_API_KEY` environment variable. An explicit empty string, a whitespace-only string, or any other non-string value raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing, even when `NOPECHA_API_KEY` is set.
+If `api_key` is omitted or `api_key=None`, it falls back to the `NOPECHA_API_KEY` environment variable. An explicit empty string, a whitespace-only string, or any other non-string value raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing, even when `NOPECHA_API_KEY` is set. A `settings` value that is not a mapping raises `TypeError`; the mapping is copied, so later changes to the caller's dict do not affect the instance.
 
 ## Load it in Botasaurus
 
