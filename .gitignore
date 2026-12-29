@@ -211,3 +211,7 @@ __marimo__/
 /AGENTS.md
 /docs/agents/
 
+# Patched Automation Build copies and browser output; manifest.json contains the API key
+extensions/
+output/
+

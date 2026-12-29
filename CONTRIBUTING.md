@@ -11,7 +11,7 @@ uv venv
 uv pip install -e .
 ```
 
-To run the CLI or the scripts in `examples/`, install the driver you use:
+To run the scripts in `examples/`, install the driver you use:
 
 ```bash
 uv pip install selenium
@@ -35,7 +35,7 @@ Run a single test file:
 uv run python -m unittest discover -s tests -p "test_automation_manifest_key.py" -v
 ```
 
-If you have `pytest` available, `uv run --with pytest pytest` runs the same tests.
+`uv run --with pytest pytest` runs the same tests.
 
 ## Building the package
 
@@ -55,4 +55,5 @@ This writes an sdist and wheel to `dist/`. CI runs the same tests and build on e
 
 - Reference the related issue in the PR body, for example `Closes #15`.
 - Describe what changed, why, and how you verified it.
+- Update `CHANGELOG.md` for user-visible changes.
 - Make sure CI passes.

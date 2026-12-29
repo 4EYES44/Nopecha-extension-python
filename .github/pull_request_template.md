@@ -16,3 +16,4 @@
 - [ ] New behavior has tests or is documented
 - [ ] No API keys, tokens, or other secrets are included
 - [ ] Documentation is updated if behavior changed
+- [ ] `CHANGELOG.md` is updated for user-visible changes

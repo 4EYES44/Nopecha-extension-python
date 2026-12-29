@@ -1,13 +1,24 @@
 """Load the NOPEcha Automation Build in Playwright.
 
-Install: pip install playwright nopecha-extension
-         playwright install chromium
+Install from this checkout:
+    uv sync
+    uv pip install playwright
+    uv run playwright install chromium
 Run:
     export NOPECHA_API_KEY="your-key"
+    uv run python examples/playwright_example.py
+
+Or, once nopecha-extension>=0.0.3 is on PyPI:
+    pip install playwright "nopecha-extension>=0.0.3"
+    playwright install chromium
     python examples/playwright_example.py
 
 Set NOPECHA_EXTENSION_PATH to an unpacked Automation Build directory to skip
-the download. Chromium loads extensions only in a headful persistent context.
+the download. Chromium loads extensions only in a persistent context.
+
+The extension directory, including one set via NOPECHA_EXTENSION_PATH, is
+patched in place and its manifest.json will contain the written API key. Do
+not commit it.
 """
 
 import os
@@ -40,6 +51,7 @@ def main() -> None:
                 page = context.new_page()
                 page.goto("https://example.com/")
                 print(page.title())
+                input("Press Enter to close the browser...")
             finally:
                 context.close()
 
