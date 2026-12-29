@@ -8,7 +8,7 @@ import shutil
 import sys
 from collections.abc import Mapping
 from io import BytesIO
-from typing import Any, List, TypedDict
+from typing import Any, List, Protocol, TypedDict, TypeVar
 from zipfile import BadZipFile, ZipFile
 
 from requests import get as http_get
@@ -213,6 +213,20 @@ def _with_nopecha_config(
     updated = dict(manifest)
     updated["nopecha"] = _apply_nopecha_settings(nopecha_settings, api_key, overrides)
     return updated
+
+
+class _OptionsLike(Protocol):
+    def add_argument(self, argument: str) -> Any: ...
+
+
+T = TypeVar("T", bound=_OptionsLike)
+
+
+def _extension_load_args(extension_dir: str) -> list[str]:
+    return [
+        f"--disable-extensions-except={extension_dir}",
+        f"--load-extension={extension_dir}",
+    ]
 
 
 def _manifest_read_error(exc: Exception) -> str:
@@ -422,6 +436,18 @@ class Nopecha(Extension):
         if with_command_line_option:
             return f"--load-extension={self.extension_absolute_path}"
         return self.extension_absolute_path
+
+    def playwright_args(self) -> list[str]:
+        """Return Playwright Chromium args that load the patched Extension Directory."""
+        extension_dir = self.load(with_command_line_option=False)
+        return _extension_load_args(extension_dir)
+
+    def selenium_options(self, options: T) -> T:
+        """Add Selenium Chrome options that load the patched Extension Directory."""
+        extension_dir = self.load(with_command_line_option=False)
+        for argument in _extension_load_args(extension_dir):
+            options.add_argument(argument)
+        return options
 
 
 def _build_parser() -> argparse.ArgumentParser:

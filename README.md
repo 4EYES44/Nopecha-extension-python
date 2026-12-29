@@ -94,7 +94,7 @@ Point `extension_path` at an unpacked Automation Build to skip the download. `lo
 
 ## Load it in Selenium
 
-Pass the flag from `load()` to Chrome options:
+`selenium_options(options)` downloads and patches the Automation Build if needed, adds `--disable-extensions-except` and `--load-extension` pointing at the Extension Directory, and returns `options`. `selenium` does not need to be installed for this call; only for the surrounding driver code.
 
 ```python
 from selenium import webdriver
@@ -104,7 +104,7 @@ from nopecha_extension import Nopecha
 ext = Nopecha()
 
 options = webdriver.ChromeOptions()
-options.add_argument(ext.load())
+ext.selenium_options(options)
 
 driver = webdriver.Chrome(options=options)
 driver.get("https://example.com/")
@@ -112,7 +112,7 @@ driver.get("https://example.com/")
 
 ## Load it in Playwright
 
-Chromium loads extensions only in a persistent context launched in headful mode:
+Chromium loads extensions only in a persistent context launched in headful mode. `playwright_args()` downloads and patches the Automation Build if needed and returns the two extension flags for `launch_persistent_context`. `playwright` does not need to be installed for this call; only for the surrounding browser code.
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -120,17 +120,13 @@ from playwright.sync_api import sync_playwright
 from nopecha_extension import Nopecha
 
 ext = Nopecha()
-extension_dir = ext.load(with_command_line_option=False)
 
 with sync_playwright() as p:
     context = p.chromium.launch_persistent_context(
         "",
         channel="chromium",
         headless=False,
-        args=[
-            f"--disable-extensions-except={extension_dir}",
-            f"--load-extension={extension_dir}",
-        ],
+        args=ext.playwright_args(),
     )
     page = context.new_page()
     page.goto("https://example.com/")
