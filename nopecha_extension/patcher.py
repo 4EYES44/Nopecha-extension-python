@@ -294,6 +294,33 @@ def _apply_extension_arguments(
                 add_argument(flag)
 
 
+def _automation_zip_url_for_version(version: str | None) -> str:
+    if isinstance(version, str):
+        tag = _normalized_version(version)
+    else:
+        tag = ""
+    if tag:
+        return _AUTOMATION_ZIP_TAG.format(tag=tag)
+    return _AUTOMATION_ZIP_LATEST
+
+
+def download_automation_build(
+    dest: str | os.PathLike[str],
+    version: str | None = None,
+) -> str:
+    """Download and extract the Automation Build zip into ``dest``.
+
+    Return the absolute destination path. The destination is replaced.
+    """
+    payload = _fetch_bytes(_automation_zip_url_for_version(version))
+    absolute = os.path.abspath(os.fspath(dest))
+    if os.path.exists(absolute):
+        shutil.rmtree(absolute)
+    os.makedirs(absolute, exist_ok=True)
+    _extract_zip(payload, absolute)
+    return absolute
+
+
 def _manifest_read_error(exc: Exception) -> str:
     if isinstance(exc, FileNotFoundError):
         return "manifest.json not found"
@@ -461,21 +488,13 @@ class Nopecha(Extension):
         return _normalized_version(cached) != _normalized_version(self._desired_tag())
 
     def _automation_zip_url(self) -> str:
-        tag = self._pinned_release_tag()
-        if tag is not None:
-            return _AUTOMATION_ZIP_TAG.format(tag=tag)
-        return _AUTOMATION_ZIP_LATEST
+        return _automation_zip_url_for_version(self.version)
 
     def download(self) -> None:
         """Fetch the Automation Build zip into the Extension Directory cache."""
         if self._user_supplied_path:
             return
-        payload = _fetch_bytes(self._automation_zip_url())
-        dest = self.extension_absolute_path
-        if os.path.exists(dest):
-            shutil.rmtree(dest)
-        os.makedirs(dest, exist_ok=True)
-        _extract_zip(payload, dest)
+        download_automation_build(self.extension_absolute_path, self.version)
 
     def load(self, with_command_line_option: bool = True) -> str:
         """Patch ``manifest.json`` and return the Chrome load flag.

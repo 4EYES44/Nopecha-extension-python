@@ -47,6 +47,9 @@ test = [
     "pytest",
 ]
 
+[project.scripts]
+nopecha-extension = "nopecha_extension.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/4EYES44/Nopecha-extension-python"
 Repository = "https://github.com/4EYES44/Nopecha-extension-python"

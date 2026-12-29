@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import BytesIO, StringIO
+from pathlib import Path
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from nopecha_extension import cli
+
+
+MARKER = "automation-build-marker.txt"
+
+AUTOMATION_MANIFEST = {
+    "nopecha": {
+        "key": "",
+        "keys": [],
+        "enabled": True,
+        "disabled_hosts": [],
+        "hcaptcha_auto_solve": True,
+        "hcaptcha_auto_open": False,
+        "recaptcha_auto_solve": False,
+        "recaptcha_auto_open": False,
+        "turnstile_auto_solve": True,
+    },
+    "name": "NopeCHA: CAPTCHA Solver",
+    "version": "0.6.1",
+    "version_name": "v0.6.1",
+    "manifest_version": 3,
+    "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKC-extension-public-key",
+}
+
+
+def _automation_zip(manifest: dict | None = None) -> bytes:
+    payload = AUTOMATION_MANIFEST if manifest is None else manifest
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(payload))
+        archive.writestr(MARKER, "from-github-automation-zip")
+        archive.writestr("popup.js", "apiKey: ''\n")
+    return buf.getvalue()
+
+
+def _make_extension(root: Path, manifest: dict | None = None) -> Path:
+    manifest_path = root / "manifest.json"
+    payload = AUTOMATION_MANIFEST if manifest is None else manifest
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    (root / "popup.js").write_text("apiKey: ''\n", encoding="utf-8")
+    return manifest_path
+
+
+class CliDownloadTest(unittest.TestCase):
+    def _run_main(self, argv: list[str], fetch) -> tuple[int, str, str]:
+        stdout = StringIO()
+        stderr = StringIO()
+        with patch("nopecha_extension.patcher._fetch_bytes", fetch), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = cli.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_download_defaults_to_latest_into_extensions_directory(self):
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return _automation_zip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            previous = os.getcwd()
+            os.chdir(tmp)
+            try:
+                code, stdout, stderr = self._run_main(["download"], fake_fetch)
+            finally:
+                os.chdir(previous)
+            destination = Path(tmp) / "extensions" / "NopeCHA"
+            manifest_exists = (destination / "manifest.json").is_file()
+            marker_exists = (destination / MARKER).is_file()
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            fetched,
+            [
+                "https://github.com/NopeCHALLC/nopecha-extension/releases/latest/download/"
+                "chromium_automation.zip"
+            ],
+        )
+        self.assertTrue(manifest_exists)
+        self.assertTrue(marker_exists)
+        report = json.loads(stdout)
+        self.assertEqual(report["version"], "latest")
+
+    def test_download_out_and_pinned_version_without_api_key(self):
+        fetched: list[str] = []
+        zip_bytes = _automation_zip()
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return zip_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            env_without_key = {k: v for k, v in os.environ.items() if k != "NOPECHA_API_KEY"}
+            with patch.dict(os.environ, env_without_key, clear=True):
+                code, stdout, stderr = self._run_main(
+                    ["download", "--out", str(destination), "--version", "v0.6.1"],
+                    fake_fetch,
+                )
+            manifest = json.loads((destination / "manifest.json").read_text(encoding="utf-8"))
+            marker = (destination / MARKER).read_text(encoding="utf-8")
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertEqual(
+            fetched,
+            [
+                "https://github.com/NopeCHALLC/nopecha-extension/releases/download/"
+                "0.6.1/chromium_automation.zip"
+            ],
+        )
+        self.assertEqual(marker, "from-github-automation-zip")
+        self.assertEqual(manifest["name"], AUTOMATION_MANIFEST["name"])
+        report = json.loads(stdout)
+        self.assertEqual(report["downloaded"], str(destination.absolute()))
+        self.assertEqual(report["version"], "0.6.1")
+
+    def test_download_replaces_existing_destination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            destination.mkdir()
+            (destination / "stale.txt").write_text("old", encoding="utf-8")
+
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination)],
+                lambda url: _automation_zip(),
+            )
+            stale_exists = (destination / "stale.txt").exists()
+            manifest_exists = (destination / "manifest.json").is_file()
+
+        self.assertEqual(code, 0, stderr)
+        self.assertFalse(stale_exists)
+        self.assertTrue(manifest_exists)
+        self.assertEqual(json.loads(stdout)["version"], "latest")
+
+    def test_download_invalid_zip_fails_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination)],
+                lambda url: b"not a zip",
+            )
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("not a valid zip", stderr)
+        self.assertNotIn("Traceback", stderr)
+
+
+class CliPatchTest(unittest.TestCase):
+    def _cli_env(self, **updates: str) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("NOPECHA_API_KEY", None)
+        env.pop("CUSTOM_NOPECHA_KEY", None)
+        env.update(updates)
+        return env
+
+    def _run_cli(
+        self,
+        args: list[str],
+        env: dict[str, str],
+        stdin: str = "",
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "nopecha_extension.cli", *args],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+    def test_patch_writes_key_and_enables_captcha_types(self):
+        api_key = "cli-patch-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            completed = self._run_cli(
+                ["patch", str(extension_dir)],
+                self._cli_env(NOPECHA_API_KEY=api_key),
+            )
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+            popup = (extension_dir / "popup.js").read_text(encoding="utf-8")
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        report = json.loads(completed.stdout)
+        self.assertEqual(report, {"modified": ["manifest.json"], "skipped": [], "errors": []})
+        self.assertNotIn(api_key, completed.stdout)
+        self.assertEqual(saved["nopecha"]["key"], api_key)
+        self.assertEqual(saved["key"], AUTOMATION_MANIFEST["key"])
+        self.assertIs(saved["nopecha"]["enabled"], True)
+        for name, value in saved["nopecha"].items():
+            if name.endswith("_auto_solve") or name.endswith("_auto_open"):
+                self.assertIs(value, True, name)
+        self.assertEqual(popup, "apiKey: ''\n")
+
+    def test_patch_dry_run_reports_changes_without_writing(self):
+        api_key = "dry-run-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "--dry-run"],
+                self._cli_env(NOPECHA_API_KEY=api_key),
+            )
+            report = json.loads(completed.stdout)
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(report["modified"], ["manifest.json"])
+        self.assertEqual(report["skipped"], [])
+        self.assertEqual(report["errors"], [])
+        self.assertNotIn(api_key, completed.stdout)
+        self.assertTrue(unchanged)
+
+    def test_patch_second_run_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            _make_extension(extension_dir)
+            env = self._cli_env(NOPECHA_API_KEY="same-key")
+
+            first = self._run_cli(["patch", str(extension_dir)], env)
+            second = self._run_cli(["patch", str(extension_dir)], env)
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(json.loads(first.stdout)["modified"], ["manifest.json"])
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(
+            json.loads(second.stdout),
+            {"modified": [], "skipped": ["manifest.json"], "errors": []},
+        )
+
+    def test_patch_supports_key_env_and_key_stdin(self):
+        special_key = "O'Brien\\1"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+
+            from_env = self._run_cli(
+                ["patch", str(extension_dir), "--key-env", "CUSTOM_NOPECHA_KEY"],
+                self._cli_env(CUSTOM_NOPECHA_KEY="from-env"),
+            )
+            saved_env = json.loads(manifest_path.read_text(encoding="utf-8"))
+            from_stdin = self._run_cli(
+                ["patch", str(extension_dir), "--key-stdin"],
+                self._cli_env(),
+                stdin=special_key + "\n",
+            )
+            saved_stdin = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(from_env.returncode, 0, from_env.stderr)
+        self.assertEqual(saved_env["nopecha"]["key"], "from-env")
+        self.assertNotIn("from-env", from_env.stdout)
+        self.assertEqual(from_stdin.returncode, 0, from_stdin.stderr)
+        self.assertEqual(saved_stdin["nopecha"]["key"], special_key)
+        self.assertNotIn(special_key, from_stdin.stdout)
+
+    def test_patch_settings_merge_into_nopecha_config(self):
+        api_key = "settings-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "key": "must-not-win",
+                        "disabled_hosts": ["example.com"],
+                        "hcaptcha_solve_delay_time": 3000,
+                        "future_option": {"nested": True},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(settings_path)],
+                self._cli_env(NOPECHA_API_KEY=api_key),
+            )
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(saved["nopecha"]["key"], api_key)
+        self.assertEqual(saved["nopecha"]["disabled_hosts"], ["example.com"])
+        self.assertEqual(saved["nopecha"]["hcaptcha_solve_delay_time"], 3000)
+        self.assertEqual(saved["nopecha"]["future_option"], {"nested": True})
+        self.assertEqual(saved["nopecha"]["keys"], [])
+        self.assertEqual(saved["key"], AUTOMATION_MANIFEST["key"])
+        for name, value in saved["nopecha"].items():
+            if name.endswith("_auto_solve") or name.endswith("_auto_open"):
+                self.assertIs(value, True, name)
+
+    def test_patch_settings_can_disable_a_toggle_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps({"recaptcha_auto_solve": False}), encoding="utf-8"
+            )
+            env = self._cli_env(NOPECHA_API_KEY="toggle-key")
+
+            first = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(settings_path)], env
+            )
+            second = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(settings_path)], env
+            )
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIs(saved["nopecha"]["recaptcha_auto_solve"], False)
+        self.assertIs(saved["nopecha"]["hcaptcha_auto_open"], True)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads(second.stdout)["skipped"], ["manifest.json"])
+
+    def test_patch_settings_with_dry_run_does_not_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps({"disabled_hosts": ["example.com"]}), encoding="utf-8"
+            )
+            completed = self._run_cli(
+                [
+                    "patch",
+                    str(extension_dir),
+                    "--settings",
+                    str(settings_path),
+                    "--dry-run",
+                ],
+                self._cli_env(NOPECHA_API_KEY="dry-settings-key"),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(json.loads(completed.stdout)["modified"], ["manifest.json"])
+        self.assertTrue(unchanged)
+
+    def test_patch_rejects_invalid_settings_without_writing(self):
+        cases = {
+            "invalid JSON": "{not json",
+            "not an object": json.dumps(["disabled_hosts"]),
+        }
+        for name, contents in cases.items():
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir)
+                    original = manifest_path.read_bytes()
+                    settings_path = Path(tmp) / "settings.json"
+                    settings_path.write_text(contents, encoding="utf-8")
+                    completed = self._run_cli(
+                        ["patch", str(extension_dir), "--settings", str(settings_path)],
+                        self._cli_env(NOPECHA_API_KEY="valid-key"),
+                    )
+                    unchanged = manifest_path.read_bytes() == original
+
+                self.assertEqual(completed.returncode, 2)
+                self.assertTrue(completed.stderr.strip())
+                self.assertTrue(unchanged)
+
+    def test_patch_missing_settings_file_fails_without_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(Path(tmp) / "missing.json")],
+                self._cli_env(NOPECHA_API_KEY="valid-key"),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("Failed to read settings file", completed.stderr)
+        self.assertTrue(unchanged)
+
+    def test_patch_missing_or_empty_key_exits_two_without_writing(self):
+        for name, env, message in (
+            ("missing", self._cli_env(), "NOPECHA_API_KEY"),
+            ("empty", self._cli_env(NOPECHA_API_KEY=""), "api_key must be a non-empty string"),
+        ):
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir)
+                    original = manifest_path.read_bytes()
+                    completed = self._run_cli(["patch", str(extension_dir)], env)
+                    unchanged = manifest_path.read_bytes() == original
+
+                self.assertEqual(completed.returncode, 2)
+                self.assertIn(message, completed.stderr)
+                self.assertTrue(unchanged)
+
+    def test_patch_does_not_accept_key_as_positional_argument(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "positional-secret"],
+                self._cli_env(),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertTrue(unchanged)
+
+    def test_patch_missing_or_invalid_manifest_reports_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dir = Path(tmp) / "missing"
+            missing_dir.mkdir()
+            missing = self._run_cli(
+                ["patch", str(missing_dir)],
+                self._cli_env(NOPECHA_API_KEY="valid-key"),
+            )
+
+        self.assertEqual(missing.returncode, 1)
+        self.assertEqual(
+            json.loads(missing.stdout),
+            {"modified": [], "skipped": [], "errors": ["manifest.json not found"]},
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = extension_dir / "manifest.json"
+            manifest_path.write_text("{not json", encoding="utf-8")
+            original = manifest_path.read_bytes()
+            invalid = self._run_cli(
+                ["patch", str(extension_dir)],
+                self._cli_env(NOPECHA_API_KEY="valid-key"),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(invalid.returncode, 1)
+        report = json.loads(invalid.stdout)
+        self.assertEqual(report["modified"], [])
+        self.assertTrue(report["errors"])
+        self.assertTrue(unchanged)
+
+
+if __name__ == "__main__":
+    unittest.main()
