@@ -34,6 +34,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="TAG",
         help="Release tag to download (default: latest)",
     )
+    download_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite an existing non-empty directory that is not an unpacked extension",
+    )
 
     patch_parser = subparsers.add_parser(
         "patch",
@@ -43,12 +48,13 @@ def _build_parser() -> argparse.ArgumentParser:
         "extension_dir",
         help="Path to the unpacked Automation Build directory",
     )
-    patch_parser.add_argument(
+    key_source = patch_parser.add_mutually_exclusive_group()
+    key_source.add_argument(
         "--key-env",
         default="NOPECHA_API_KEY",
         help="Environment variable holding the API key (default: NOPECHA_API_KEY)",
     )
-    patch_parser.add_argument(
+    key_source.add_argument(
         "--key-stdin",
         action="store_true",
         help="Read the API key from stdin",
@@ -67,13 +73,17 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
 def _load_settings(path: str) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as handle:
-            settings = json.load(handle)
+            settings = json.load(handle, parse_constant=_reject_json_constant)
     except OSError as exc:
         raise ValueError(f"Failed to read settings file {path}: {exc}") from exc
-    except (json.JSONDecodeError, UnicodeError) as exc:
+    except (ValueError, UnicodeError) as exc:
         raise ValueError(f"Settings file {path} is not valid JSON: {exc}") from exc
     if not isinstance(settings, dict):
         raise ValueError("Settings file must contain a JSON object")
@@ -81,7 +91,9 @@ def _load_settings(path: str) -> dict[str, Any]:
 
 
 def _run_download(args: argparse.Namespace) -> dict[str, Any]:
-    destination = patcher.download_automation_build(args.out, args.version)
+    destination = patcher.download_automation_build(
+        args.out, args.version, force=args.force
+    )
     version = ""
     if isinstance(args.version, str):
         version = patcher._normalized_version(args.version)
@@ -113,6 +125,9 @@ def main(argv: list[str] | None = None) -> int:
             report = _run_download(args)
         else:
             report = _run_patch(args)
+    except patcher.AutomationBuildExtractError as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2

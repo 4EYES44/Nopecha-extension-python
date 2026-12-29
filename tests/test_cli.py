@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from requests.exceptions import ConnectionError as RequestsConnectionError
+
 from nopecha_extension import cli
 
 
@@ -44,6 +46,14 @@ def _automation_zip(manifest: dict | None = None) -> bytes:
         archive.writestr("manifest.json", json.dumps(payload))
         archive.writestr(MARKER, "from-github-automation-zip")
         archive.writestr("popup.js", "apiKey: ''\n")
+    return buf.getvalue()
+
+
+def _zip_with_path(name: str) -> bytes:
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        archive.writestr("manifest.json", json.dumps(AUTOMATION_MANIFEST))
+        archive.writestr(name, "escaped")
     return buf.getvalue()
 
 
@@ -129,10 +139,11 @@ class CliDownloadTest(unittest.TestCase):
         self.assertEqual(report["downloaded"], str(destination.absolute()))
         self.assertEqual(report["version"], "0.6.1")
 
-    def test_download_replaces_existing_destination(self):
+    def test_download_replaces_existing_unpacked_extension(self):
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp) / "unpacked"
             destination.mkdir()
+            (destination / "manifest.json").write_text("{}", encoding="utf-8")
             (destination / "stale.txt").write_text("old", encoding="utf-8")
 
             code, stdout, stderr = self._run_main(
@@ -147,18 +158,211 @@ class CliDownloadTest(unittest.TestCase):
         self.assertTrue(manifest_exists)
         self.assertEqual(json.loads(stdout)["version"], "latest")
 
-    def test_download_invalid_zip_fails_without_traceback(self):
+    def test_download_invalid_zip_fails_with_exit_one_without_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp) / "unpacked"
             code, stdout, stderr = self._run_main(
                 ["download", "--out", str(destination)],
                 lambda url: b"not a zip",
             )
+            exists = destination.exists()
 
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
         self.assertIn("not a valid zip", stderr)
         self.assertNotIn("Traceback", stderr)
+        self.assertFalse(exists)
+
+    def test_download_corrupt_or_unsafe_zip_leaves_existing_destination_intact(self):
+        cases = {
+            "corrupt": (b"not a zip", "not a valid zip"),
+            "zip-slip": (_zip_with_path("../escaped.txt"), "unsafe path"),
+        }
+        for name, (payload, message) in cases.items():
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    destination = Path(tmp) / "unpacked"
+                    destination.mkdir()
+                    _make_extension(destination)
+                    marker = destination / "keep.txt"
+                    marker.write_text("keep", encoding="utf-8")
+                    parent_entries_before = set(os.listdir(tmp))
+                    code, stdout, stderr = self._run_main(
+                        ["download", "--out", str(destination)],
+                        lambda url, payload=payload: payload,
+                    )
+                    parent_entries_after = set(os.listdir(tmp))
+                    marker_text = marker.read_text(encoding="utf-8")
+                    manifest = json.loads(
+                        (destination / "manifest.json").read_text(encoding="utf-8")
+                    )
+                    escaped_exists = (Path(tmp) / "escaped.txt").exists()
+
+                self.assertEqual(code, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn(message, stderr)
+                self.assertNotIn("Traceback", stderr)
+                self.assertEqual(marker_text, "keep")
+                self.assertEqual(manifest, AUTOMATION_MANIFEST)
+                self.assertFalse(escaped_exists)
+                self.assertEqual(parent_entries_before, parent_entries_after)
+
+    def test_download_network_error_exits_one(self):
+        def failing_fetch(url: str) -> bytes:
+            raise RequestsConnectionError("network down")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination)], failing_fetch
+            )
+            exists = destination.exists()
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("network down", stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertFalse(exists)
+
+    def test_download_rejects_regular_file_destination(self):
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return _automation_zip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "existing-file"
+            destination.write_text("keep", encoding="utf-8")
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination)], fake_fetch
+            )
+            content = destination.read_text(encoding="utf-8")
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.strip())
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(fetched, [])
+        self.assertEqual(content, "keep")
+
+    def test_download_refuses_non_empty_directory_without_force(self):
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return _automation_zip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            destination.mkdir()
+            (destination / "stale.txt").write_text("old", encoding="utf-8")
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination)], fake_fetch
+            )
+            stale = (destination / "stale.txt").read_text(encoding="utf-8")
+            manifest_exists = (destination / "manifest.json").exists()
+
+        self.assertEqual(code, 2)
+        self.assertEqual(stdout, "")
+        self.assertIn("--force", stderr)
+        self.assertNotIn("Traceback", stderr)
+        self.assertEqual(fetched, [])
+        self.assertEqual(stale, "old")
+        self.assertFalse(manifest_exists)
+
+    def test_download_force_replaces_non_empty_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            destination.mkdir()
+            (destination / "stale.txt").write_text("old", encoding="utf-8")
+            code, stdout, stderr = self._run_main(
+                ["download", "--out", str(destination), "--force"],
+                lambda url: _automation_zip(),
+            )
+            stale_exists = (destination / "stale.txt").exists()
+            manifest_exists = (destination / "manifest.json").is_file()
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(stderr, "")
+        self.assertTrue(manifest_exists)
+        self.assertFalse(stale_exists)
+        self.assertEqual(json.loads(stdout)["version"], "latest")
+
+    def test_download_rejects_guarded_out_paths(self):
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return _automation_zip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cwd = root / "work" / "nested"
+            cwd.mkdir(parents=True)
+            home = root / "home"
+            home.mkdir()
+            symlink_target = root / "real-dir"
+            symlink_target.mkdir()
+            symlink = root / "link"
+            try:
+                symlink.symlink_to(symlink_target, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                symlink = None
+            cases = [
+                ("filesystem root", os.path.abspath(os.sep)),
+                ("current directory", "."),
+                ("cwd ancestor", str(root / "work")),
+                ("home directory", str(home)),
+            ]
+            if symlink is not None:
+                cases.append(("symlink", str(symlink)))
+            previous = os.getcwd()
+            os.chdir(cwd)
+            try:
+                with patch.dict(os.environ, {"HOME": str(home)}):
+                    for name, target in cases:
+                        with self.subTest(name):
+                            code, stdout, stderr = self._run_main(
+                                ["download", "--out", target], fake_fetch
+                            )
+                            self.assertEqual(code, 2)
+                            self.assertEqual(stdout, "")
+                            self.assertTrue(stderr.strip())
+                            self.assertNotIn("Traceback", stderr)
+            finally:
+                os.chdir(previous)
+            if symlink is not None:
+                self.assertTrue(symlink.is_symlink())
+                self.assertTrue(symlink_target.is_dir())
+            self.assertTrue((root / "work").is_dir())
+            self.assertTrue(home.is_dir())
+
+        self.assertEqual(fetched, [])
+
+    def test_download_rejects_unsafe_version_tags(self):
+        fetched: list[str] = []
+
+        def fake_fetch(url: str) -> bytes:
+            fetched.append(url)
+            return _automation_zip()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "unpacked"
+            for tag in ("../evil", "a/b", "a\\b", "bad tag", "bad?tag", "bad#tag", "1..2", "."):
+                with self.subTest(tag=tag):
+                    code, stdout, stderr = self._run_main(
+                        ["download", "--out", str(destination), "--version", tag],
+                        fake_fetch,
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertEqual(stdout, "")
+                    self.assertTrue(stderr.strip())
+                    self.assertNotIn("Traceback", stderr)
+            exists = destination.exists()
+
+        self.assertFalse(exists)
+        self.assertEqual(fetched, [])
 
 
 class CliPatchTest(unittest.TestCase):
@@ -450,6 +654,132 @@ class CliPatchTest(unittest.TestCase):
 
         self.assertEqual(invalid.returncode, 1)
         report = json.loads(invalid.stdout)
+        self.assertEqual(report["modified"], [])
+        self.assertTrue(report["errors"])
+        self.assertTrue(unchanged)
+
+
+    def test_patch_key_stdin_blank_input_exits_two_without_writing(self):
+        for stdin in ("", "\n", "   \n"):
+            with self.subTest(stdin=stdin):
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir)
+                    original = manifest_path.read_bytes()
+                    completed = self._run_cli(
+                        ["patch", str(extension_dir), "--key-stdin"],
+                        self._cli_env(),
+                        stdin=stdin,
+                    )
+                    unchanged = manifest_path.read_bytes() == original
+
+                self.assertEqual(completed.returncode, 2)
+                self.assertIn("api_key must be a non-empty string", completed.stderr)
+                self.assertTrue(unchanged)
+
+    def test_patch_key_env_and_key_stdin_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            completed = self._run_cli(
+                [
+                    "patch",
+                    str(extension_dir),
+                    "--key-env",
+                    "CUSTOM_NOPECHA_KEY",
+                    "--key-stdin",
+                ],
+                self._cli_env(CUSTOM_NOPECHA_KEY="from-env"),
+                stdin="from-stdin\n",
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 2)
+        self.assertIn("--key-stdin", completed.stderr)
+        self.assertNotIn("Traceback", completed.stderr)
+        self.assertTrue(unchanged)
+
+    def test_patch_rejects_non_finite_settings_constants_without_writing(self):
+        cases = {
+            "NaN": '{"hcaptcha_solve_delay_time": NaN}',
+            "Infinity": '{"hcaptcha_solve_delay_time": Infinity}',
+            "negative Infinity": '{"hcaptcha_solve_delay_time": -Infinity}',
+        }
+        for name, contents in cases.items():
+            with self.subTest(name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir)
+                    original = manifest_path.read_bytes()
+                    settings_path = Path(tmp) / "settings.json"
+                    settings_path.write_text(contents, encoding="utf-8")
+                    completed = self._run_cli(
+                        ["patch", str(extension_dir), "--settings", str(settings_path)],
+                        self._cli_env(NOPECHA_API_KEY="valid-key"),
+                    )
+                    unchanged = manifest_path.read_bytes() == original
+
+                self.assertEqual(completed.returncode, 2)
+                self.assertTrue(completed.stderr.strip())
+                self.assertNotIn("Traceback", completed.stderr)
+                self.assertTrue(unchanged)
+
+    def test_patch_settings_serialized_compare_rewrites_int_bool_equivalents(self):
+        api_key = "serialize-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+            nopecha = manifest["nopecha"]
+            nopecha["key"] = api_key
+            for name in list(nopecha):
+                if name.endswith("_auto_solve") or name.endswith("_auto_open"):
+                    nopecha[name] = True
+            nopecha["custom_flag"] = 1
+            nopecha["custom_off"] = 0
+            manifest_path = _make_extension(extension_dir, manifest)
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps({"custom_flag": True, "custom_off": False}),
+                encoding="utf-8",
+            )
+            env = self._cli_env(NOPECHA_API_KEY=api_key)
+            first = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(settings_path)], env
+            )
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+            second = self._run_cli(
+                ["patch", str(extension_dir), "--settings", str(settings_path)], env
+            )
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(json.loads(first.stdout)["modified"], ["manifest.json"])
+        self.assertIs(saved["nopecha"]["custom_flag"], True)
+        self.assertIs(saved["nopecha"]["custom_off"], False)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads(second.stdout)["skipped"], ["manifest.json"])
+
+    def test_patch_read_only_manifest_write_error_exits_one(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("mode 0o444 does not block writes when running as root")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir)
+            original_mode = manifest_path.stat().st_mode
+            original = manifest_path.read_bytes()
+            manifest_path.chmod(0o444)
+            try:
+                completed = self._run_cli(
+                    ["patch", str(extension_dir)],
+                    self._cli_env(NOPECHA_API_KEY="read-only-key"),
+                )
+                unchanged = manifest_path.read_bytes() == original
+            finally:
+                manifest_path.chmod(original_mode)
+
+        self.assertEqual(completed.returncode, 1)
+        report = json.loads(completed.stdout)
         self.assertEqual(report["modified"], [])
         self.assertTrue(report["errors"])
         self.assertTrue(unchanged)

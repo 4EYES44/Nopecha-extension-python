@@ -143,7 +143,7 @@ nopecha-extension download
 nopecha-extension download --out path/to/chromium_automation --version 0.6.1
 ```
 
-`download` writes to `extensions/NopeCHA` by default, or to `--out DIR`, replacing the destination directory. `--version TAG` pins a GitHub release tag; omit it for the latest release.
+`download` writes to `extensions/NopeCHA` by default, or to `--out DIR`. It extracts the zip into a temporary staging directory next to the destination and replaces the destination only after extraction succeeds, so a corrupt or unsafe archive leaves an existing directory intact. The destination must not be a symlink, an existing regular file, a filesystem root, the current working directory or one of its ancestors, or `$HOME`. `--out DIR` may be a new or empty directory or an existing unpacked extension directory containing `manifest.json`; pass `--force` to overwrite a different non-empty directory. `--version TAG` pins a GitHub release tag; omit it for the latest release. The normalized tag must be a single path segment without `/`, `\`, `?`, `#`, `..`, or whitespace.
 
 Patch `manifest.json` in an unpacked Automation Build:
 
@@ -161,7 +161,7 @@ printf '%s\n' "$NOPECHA_API_KEY" | nopecha-extension patch path/to/chromium_auto
 nopecha-extension patch path/to/chromium_automation --settings settings.json
 ```
 
-`patch` writes `manifest.json` unless `--dry-run` is passed, which only reports what would change. `--settings settings.json` merges a JSON object into `manifest["nopecha"]` before writing; the API key from `--key-env` or `--key-stdin` is always applied last, so the settings file cannot replace it. For example:
+`patch` writes `manifest.json` unless `--dry-run` is passed, which only reports what would change. `--settings settings.json` merges a JSON object into `manifest["nopecha"]` before writing; the API key from `--key-env` or `--key-stdin` is always applied last, so the settings file cannot replace it. Settings values are validated as JSON-serializable, and `--key-env` / `--key-stdin` are mutually exclusive. For example:
 
 ```json
 {
@@ -170,7 +170,7 @@ nopecha-extension patch path/to/chromium_automation --settings settings.json
 }
 ```
 
-`--key-env` defaults to `NOPECHA_API_KEY`. A missing environment variable or empty key prints an error to stderr and exits with status 2 without modifying the manifest. Invalid settings JSON, an unreadable settings file, or a settings file that is not a JSON object also exits with status 2. Manifest read or write errors exit with status 1.
+`--key-env` defaults to `NOPECHA_API_KEY` and cannot be combined with `--key-stdin`. A missing environment variable or empty key prints an error to stderr and exits with status 2 without modifying the manifest. Invalid settings JSON (including the non-standard `NaN` and `Infinity` constants), an unreadable settings file, or a settings file that is not a JSON object also exits with status 2. Manifest read or write errors exit with status 1.
 
 The legacy module interface is still available and defaults to a dry run unless `--write` is passed:
 
