@@ -52,7 +52,7 @@ A changed key produces:
 }
 ```
 
-An empty string, a whitespace-only string, or any non-string raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing. Explicitly passing an empty or whitespace-only `api_key` raises even when `NOPECHA_API_KEY` is set.
+If `api_key` is omitted or `api_key=None`, it falls back to the `NOPECHA_API_KEY` environment variable. An explicit empty string, a whitespace-only string, or any other non-string value raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing, even when `NOPECHA_API_KEY` is set.
 
 ## Load it in Botasaurus
 
@@ -140,7 +140,7 @@ A missing environment variable prints `Environment variable NOPECHA_API_KEY is n
 
 ## Troubleshooting
 
-- `ValueError: api_key must be a non-empty string` — neither `api_key` nor `NOPECHA_API_KEY` supplied a non-empty string. Export a real key (`export NOPECHA_API_KEY="..."`) before constructing `Nopecha` or pass `api_key=...`.
+- `ValueError: api_key must be a non-empty string` — either an explicit `api_key` is blank or not a string (even when `NOPECHA_API_KEY` is set), or `api_key` was omitted/`None` and `NOPECHA_API_KEY` is unset or blank. Export a real key (`export NOPECHA_API_KEY="..."`) before constructing `Nopecha` or pass a real `api_key=...`.
 - `FileNotFoundError` from `load()` — the Extension Directory you supplied has no `manifest.json`. Point `extension_path` at the folder that directly contains `manifest.json`; unzipping sometimes creates a nested folder.
 - The extension does not load in headless Chrome — Chromium's old headless mode ignores extensions. Run headful (drop `--headless` in Selenium, use `headless=False` in Playwright).
 - The Automation Build download fails — `load()` without `extension_path` fetches the zip from GitHub releases, which requires network access to `github.com`. Download `chromium_automation.zip` manually, unzip it as shown above, and pass `extension_path` instead.

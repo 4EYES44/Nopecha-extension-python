@@ -153,11 +153,25 @@ class AutomationManifestKeyTest(unittest.TestCase):
                         Nopecha()
 
     def test_explicit_blank_api_key_raises_even_when_environment_variable_is_set(self):
-        for api_key in ("", "   ", "\n\t"):
+        for api_key in ("", "   ", "\n\t", 123, b"sub_test_key"):
             with self.subTest(api_key=api_key):
                 with patch.dict(os.environ, {"NOPECHA_API_KEY": "env-key"}):
                     with self.assertRaises(ValueError):
                         Nopecha(api_key=api_key)
+
+    def test_none_api_key_falls_back_to_environment_variable_on_update(self):
+        api_key = "env-write-key"
+        with patch.dict(os.environ, {"NOPECHA_API_KEY": api_key}):
+            with tempfile.TemporaryDirectory() as tmp:
+                extension_dir = Path(tmp)
+                manifest_path = self._make_extension(extension_dir)
+                ext = Nopecha(api_key=None, extension_path=extension_dir)
+                report = ext.update_files()
+                written = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(ext.api_key, api_key)
+        self.assertEqual(report["modified"], ["manifest.json"])
+        self.assertEqual(report["errors"], [])
+        self._assert_other_settings_preserved(written, api_key)
 
     def test_spaced_key_is_stored_without_stripping(self):
         api_key = "  sub_test_key  "
