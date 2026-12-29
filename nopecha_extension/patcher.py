@@ -6,12 +6,14 @@ import os
 import shutil
 import sys
 from io import BytesIO
-from typing import Any
+from typing import Any, TypedDict
 from zipfile import BadZipFile, ZipFile
 
 from requests import get as http_get
 
 from chrome_extension_python import Extension, File, relative_path
+
+__all__ = ["Nopecha", "NopechaSettings", "PatchReport", "main"]
 
 _MANIFEST_NAME = "manifest.json"
 _MANIFEST_READ_ERRORS = (OSError, UnicodeError, json.JSONDecodeError, TypeError)
@@ -26,6 +28,42 @@ _AUTOMATION_ZIP_TAG = (
 _LATEST_RELEASE_API = (
     "https://api.github.com/repos/NopeCHALLC/nopecha-extension/releases/latest"
 )
+
+
+class NopechaSettings(TypedDict, total=False):
+    """Known fields in the ``manifest["nopecha"]`` settings object."""
+
+    key: str
+    keys: list[str]
+    enabled: bool
+    disabled_hosts: list[str]
+    hcaptcha_auto_open: bool
+    hcaptcha_auto_solve: bool
+    recaptcha_auto_open: bool
+    recaptcha_auto_solve: bool
+    awscaptcha_auto_open: bool
+    awscaptcha_auto_solve: bool
+    funcaptcha_auto_open: bool
+    funcaptcha_auto_solve: bool
+    geetest_auto_open: bool
+    geetest_auto_solve: bool
+    lemincaptcha_auto_open: bool
+    lemincaptcha_auto_solve: bool
+    perimeterx_auto_open: bool
+    perimeterx_auto_solve: bool
+    textcaptcha_auto_open: bool
+    textcaptcha_auto_solve: bool
+    turnstile_auto_open: bool
+    turnstile_auto_solve: bool
+    hcaptcha_solve_delay_time: int
+
+
+class PatchReport(TypedDict):
+    """Result of patching the Automation Build manifest."""
+
+    modified: list[str]
+    skipped: list[str]
+    errors: list[str]
 
 
 def _fetch_bytes(url: str) -> bytes:
@@ -195,8 +233,8 @@ class Nopecha(Extension):
         key = self._api_key_for_patch(api_key)
         return _with_nopecha_config(self._read_manifest(_MANIFEST_NAME), key)
 
-    def _plan_update(self, api_key: str | None) -> tuple[dict[str, list[str]], dict[str, Any] | None]:
-        report: dict[str, list[str]] = {"modified": [], "skipped": [], "errors": []}
+    def _plan_update(self, api_key: str | None) -> tuple[PatchReport, dict[str, Any] | None]:
+        report: PatchReport = {"modified": [], "skipped": [], "errors": []}
         try:
             updated = self._manifest_for_write(api_key)
         except _MANIFEST_READ_ERRORS as exc:
@@ -208,7 +246,7 @@ class Nopecha(Extension):
             return report, None
         return report, updated
 
-    def update_files(self, api_key: str | None = None) -> dict[str, list[str]]:
+    def update_files(self, api_key: str | None = None) -> PatchReport:
         """Write the API key and enable captcha types in ``manifest.json``.
 
         A matching key with every captcha type already enabled leaves the file
@@ -351,7 +389,7 @@ def _cli_api_key(read_stdin: bool, env_name: str) -> str:
         raise ValueError(f"Environment variable {env_name} is not set") from exc
 
 
-def _run_cli(read_stdin: bool, env_name: str, extension_dir: str, write: bool) -> dict[str, list[str]]:
+def _run_cli(read_stdin: bool, env_name: str, extension_dir: str, write: bool) -> PatchReport:
     api_key = _validated_api_key(_cli_api_key(read_stdin, env_name))
     extension = Nopecha(api_key=api_key, extension_path=extension_dir)
     if write:
