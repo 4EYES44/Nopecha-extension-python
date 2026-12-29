@@ -6,12 +6,14 @@ import os
 import shutil
 import sys
 from io import BytesIO
-from typing import Any
+from typing import Any, List, TypedDict
 from zipfile import BadZipFile, ZipFile
 
 from requests import get as http_get
 
 from chrome_extension_python import Extension, File, relative_path
+
+__all__ = ["Nopecha", "NopechaSettings", "PatchReport", "main"]
 
 _MANIFEST_NAME = "manifest.json"
 _MANIFEST_READ_ERRORS = (OSError, UnicodeError, json.JSONDecodeError, TypeError)
@@ -26,6 +28,76 @@ _AUTOMATION_ZIP_TAG = (
 _LATEST_RELEASE_API = (
     "https://api.github.com/repos/NopeCHALLC/nopecha-extension/releases/latest"
 )
+
+
+class NopechaSettings(TypedDict, total=False):
+    """Known fields in the ``manifest["nopecha"]`` settings object.
+
+    Mirrors the Automation Build v0.6.1 schema. Cast the manifest settings
+    dict when you want type-checked access::
+
+        from typing import Any, cast
+
+        from nopecha_extension import NopechaSettings
+
+        manifest: dict[str, Any] = ...
+        settings = cast(NopechaSettings, manifest["nopecha"])
+        key = settings["key"]
+    """
+
+    _version: int
+    key: str
+    keys: List[str]
+    enabled: bool
+    disabled_hosts: List[str]
+    input_method: str
+    hook_method: str
+    mouse_speed: str
+    mouse_visualization: bool
+    awscaptcha_auto_open: bool
+    awscaptcha_auto_solve: bool
+    awscaptcha_solve_delay_time: int
+    awscaptcha_solve_delay: bool
+    geetest_auto_open: bool
+    geetest_auto_solve: bool
+    geetest_solve_delay_time: int
+    geetest_solve_delay: bool
+    funcaptcha_auto_open: bool
+    funcaptcha_auto_solve: bool
+    funcaptcha_solve_delay_time: int
+    funcaptcha_solve_delay: bool
+    hcaptcha_auto_open: bool
+    hcaptcha_auto_solve: bool
+    hcaptcha_solve_delay_time: int
+    hcaptcha_solve_delay: bool
+    lemincaptcha_auto_open: bool
+    lemincaptcha_auto_solve: bool
+    lemincaptcha_solve_delay_time: int
+    lemincaptcha_solve_delay: bool
+    perimeterx_auto_solve: bool
+    perimeterx_solve_delay_time: int
+    perimeterx_solve_delay: bool
+    recaptcha_auto_open: bool
+    recaptcha_auto_solve: bool
+    recaptcha_solve_delay_time: int
+    recaptcha_solve_delay: bool
+    textcaptcha_auto_solve: bool
+    textcaptcha_image_selector: str
+    textcaptcha_input_selector: str
+    textcaptcha_math_expression: bool
+    textcaptcha_solve_delay_time: int
+    textcaptcha_solve_delay: bool
+    turnstile_auto_solve: bool
+    turnstile_solve_delay_time: int
+    turnstile_solve_delay: bool
+
+
+class PatchReport(TypedDict):
+    """Result of patching the Automation Build manifest."""
+
+    modified: List[str]
+    skipped: List[str]
+    errors: List[str]
 
 
 def _fetch_bytes(url: str) -> bytes:
@@ -195,8 +267,8 @@ class Nopecha(Extension):
         key = self._api_key_for_patch(api_key)
         return _with_nopecha_config(self._read_manifest(_MANIFEST_NAME), key)
 
-    def _plan_update(self, api_key: str | None) -> tuple[dict[str, list[str]], dict[str, Any] | None]:
-        report: dict[str, list[str]] = {"modified": [], "skipped": [], "errors": []}
+    def _plan_update(self, api_key: str | None) -> tuple[PatchReport, dict[str, Any] | None]:
+        report: PatchReport = {"modified": [], "skipped": [], "errors": []}
         try:
             updated = self._manifest_for_write(api_key)
         except _MANIFEST_READ_ERRORS as exc:
@@ -208,7 +280,7 @@ class Nopecha(Extension):
             return report, None
         return report, updated
 
-    def update_files(self, api_key: str | None = None) -> dict[str, list[str]]:
+    def update_files(self, api_key: str | None = None) -> PatchReport:
         """Write the API key and enable captcha types in ``manifest.json``.
 
         A matching key with every captcha type already enabled leaves the file
@@ -351,7 +423,7 @@ def _cli_api_key(read_stdin: bool, env_name: str) -> str:
         raise ValueError(f"Environment variable {env_name} is not set") from exc
 
 
-def _run_cli(read_stdin: bool, env_name: str, extension_dir: str, write: bool) -> dict[str, list[str]]:
+def _run_cli(read_stdin: bool, env_name: str, extension_dir: str, write: bool) -> PatchReport:
     api_key = _validated_api_key(_cli_api_key(read_stdin, env_name))
     extension = Nopecha(api_key=api_key, extension_path=extension_dir)
     if write:

@@ -42,6 +42,11 @@ dependencies = [
     "requests>=2.20.0",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest",
+]
+
 [project.urls]
 Homepage = "https://github.com/4EYES44/Nopecha-extension-python"
 Repository = "https://github.com/4EYES44/Nopecha-extension-python"
@@ -55,3 +60,6 @@ core-metadata-version = "2.4"
 [tool.hatch.build.targets.sdist]
 core-metadata-version = "2.4"
 only-include = ["nopecha_extension", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
