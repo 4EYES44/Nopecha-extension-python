@@ -154,7 +154,15 @@ def _validated_settings(settings: Mapping[str, Any] | None) -> dict[str, Any] | 
         return None
     if not isinstance(settings, Mapping):
         raise TypeError("settings must be a mapping")
-    return copy.deepcopy(dict(settings))
+    if any(not isinstance(key, str) for key in settings):
+        raise TypeError("settings keys must be strings")
+    try:
+        encoded = json.dumps(dict(settings), allow_nan=False)
+    except TypeError as exc:
+        raise TypeError(f"settings must be JSON-serializable: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"settings must be JSON-serializable: {exc}") from exc
+    return json.loads(encoded)
 
 
 def _is_captcha_toggle(name: str) -> bool:
@@ -226,7 +234,6 @@ class Nopecha(Extension):
     ``manifest["nopecha"]``; unknown keys are preserved and ``key`` still comes
     from ``api_key``. It is not passed into ``chrome_extension_python``, so
     ``load()`` does not persist it in ``package_storage.json``.
-@@
 
     When no Extension Directory is supplied, ``load()`` downloads
     ``chromium_automation.zip`` into ``extensions/NopeCHA``.

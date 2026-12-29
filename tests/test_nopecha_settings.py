@@ -203,6 +203,24 @@ class NopechaSettingsTest(unittest.TestCase):
         self.assertNotIn("new_key", nopecha)
         self.assertEqual(ext.settings["disabled_hosts"], ["example.com"])
 
+    def test_settings_change_after_key_only_patch_rewrites_manifest(self):
+        api_key = "settings-later-key"
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = self._make_extension(extension_dir)
+            first = Nopecha(api_key=api_key, extension_path=extension_dir)
+            self.assertEqual(first.update_files()["modified"], ["manifest.json"])
+            second = Nopecha(
+                api_key=api_key,
+                extension_path=extension_dir,
+                settings={"disabled_hosts": ["example.com"]},
+            )
+            report = second.update_files()
+            written = self._written(extension_dir, manifest_path)
+
+        self.assertEqual(report["modified"], ["manifest.json"])
+        self.assertEqual(written["nopecha"]["disabled_hosts"], ["example.com"])
+
     def test_invalid_settings_type_raises_type_error(self):
         rejected = ["not-a-mapping", 123, True, ["a"], ("a", "b"), b"bytes"]
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,6 +237,30 @@ class NopechaSettingsTest(unittest.TestCase):
                         )
                     self.assertEqual(manifest_path.read_bytes(), original)
 
+    def test_invalid_settings_values_raise_with_settings_in_message(self):
+        circular: dict = {}
+        circular["self"] = circular
+        rejected = [
+            (TypeError, {"bad_set": {"a", "b"}}),
+            (ValueError, {"ratio": float("nan")}),
+            (ValueError, {"loop": circular}),
+            (TypeError, {1: "value"}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = self._make_extension(extension_dir)
+            original = manifest_path.read_bytes()
+            for error_type, settings in rejected:
+                with self.subTest(settings=settings):
+                    with self.assertRaises(error_type) as ctx:
+                        Nopecha(
+                            api_key="valid-key",
+                            extension_path=extension_dir,
+                            settings=settings,
+                        )
+                    self.assertIn("settings", str(ctx.exception))
+                    self.assertEqual(manifest_path.read_bytes(), original)
+
     def test_quick_patch_file_applies_settings_and_is_idempotent(self):
         api_key = "quick-settings-key"
         with tempfile.TemporaryDirectory() as tmp:
@@ -231,9 +273,11 @@ class NopechaSettingsTest(unittest.TestCase):
             )
             self.assertTrue(ext.quick_patch_file("manifest.json"))
             written = self._written(extension_dir, manifest_path)
-            first_bytes = manifest_path.read_bytes()
+            compact = json.dumps(written, separators=(",", ":"))
+            manifest_path.write_text(compact, encoding="utf-8")
+            compact_bytes = manifest_path.read_bytes()
             self.assertTrue(ext.quick_patch_file("manifest.json"))
-            self.assertEqual(manifest_path.read_bytes(), first_bytes)
+            self.assertEqual(manifest_path.read_bytes(), compact_bytes)
 
         self.assertEqual(written["nopecha"]["key"], api_key)
         self.assertIs(written["nopecha"]["enabled"], False)

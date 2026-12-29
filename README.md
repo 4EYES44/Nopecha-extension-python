@@ -7,9 +7,13 @@ Write a NopeCHA API key into an unpacked [Automation Build](https://developers.n
 
 The Automation Build reads its key from the Nopecha Manifest Config, `manifest["nopecha"]["key"]` in `manifest.json`. This package sets that field, turns on every captcha `*_auto_solve` and `*_auto_open` flag, and sets `enabled` to `true`. It leaves the rest of the Nopecha Manifest Config alone, including delay times and selectors, and it never rewrites the top-level `"key"` (the Chrome extension public key). It does not modify JavaScript or HTML, and it does not download the Web Store CRX.
 
-Pass `settings` to override or extend the defaults in `manifest["nopecha"]`. `settings` is applied last, so you can disable a solver or the extension itself, set `disabled_hosts`, or write keys this package does not know about. `manifest["nopecha"]["key"]` still comes from `api_key`.
+Pass `settings` to override or extend the defaults in `manifest["nopecha"]`. `settings` is applied last, so you can disable a solver or the extension itself, set `disabled_hosts`, or write keys this package does not know about. Omitted `settings` keys keep their current value in the manifest, apart from `enabled` and captcha flags, which default to `true`; use separate `extension_path` directories for separate configs on the default shared `extensions/NopeCHA` cache. `manifest["nopecha"]["key"]` still comes from `api_key`.
 
 ```python
+import os
+
+from nopecha_extension import Nopecha
+
 ext = Nopecha(
     api_key=os.environ["NOPECHA_API_KEY"],
     settings={"hcaptcha_auto_solve": True, "disabled_hosts": ["example.com"]},
@@ -40,7 +44,7 @@ curl -LO https://github.com/NopeCHALLC/nopecha-extension/releases/latest/downloa
 unzip chromium_automation.zip -d path/to/chromium_automation
 ```
 
-`update_files()` rewrites `manifest.json` when the API key differs, any captcha type is still disabled, or `settings` changes the resulting config. A second call with the same result leaves the file unchanged and reports it under `skipped`.
+`update_files()` rewrites `manifest.json` when the manifest's Nopecha Manifest Config differs from defaults plus `settings` — the API key, `enabled`, every captcha flag, and every `settings` key. A second call with the same result leaves the file unchanged and reports it under `skipped`.
 
 ```python
 from nopecha_extension import Nopecha
@@ -64,7 +68,7 @@ A changed key produces:
 }
 ```
 
-If `api_key` is omitted or `api_key=None`, it falls back to the `NOPECHA_API_KEY` environment variable. An explicit empty string, a whitespace-only string, or any other non-string value raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing, even when `NOPECHA_API_KEY` is set. A `settings` value that is not a mapping raises `TypeError`; the mapping is copied, so later changes to the caller's dict do not affect the instance.
+If `api_key` is omitted or `api_key=None`, it falls back to the `NOPECHA_API_KEY` environment variable. An explicit empty string, a whitespace-only string, or any other non-string value raises `ValueError` (`api_key must be a non-empty string`) before the file is opened for writing, even when `NOPECHA_API_KEY` is set. A `settings` value that is not a mapping, has non-string top-level keys, or contains values that are not JSON-serializable (including `NaN`/`Infinity` and circular references) raises `TypeError` or `ValueError`; the mapping is copied, so later changes to the caller's dict do not affect the instance.
 
 ## Load it in Botasaurus
 
