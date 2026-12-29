@@ -138,13 +138,13 @@ class Nopecha(Extension):
 
     def __init__(
         self,
-        api_key: str,
+        api_key: str | None = None,
         extension_path: str | os.PathLike[str] | None = None,
         version: str | None = None,
         extension_id: str = "dknlfmjaanfblgfdfebhijalfmhmjjjo",
         extension_name: str = "NopeCHA",
     ) -> None:
-        key = _validated_api_key(api_key)
+        key = _validated_api_key(os.environ.get("NOPECHA_API_KEY") if api_key is None else api_key)
         self._user_supplied_path = False
         self._count_path_as_user_supplied = False
         super().__init__(
