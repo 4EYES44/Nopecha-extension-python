@@ -5,9 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.0.3 - 2026-12-30
 
 ### Added
+- `nopecha-extension` CLI with `download` and `patch` subcommands.
+- `NopechaSettings` for writing the full NOPEcha settings section of `manifest.json`; the CLI merges settings files with `--settings`.
+- `selenium_options()` and `playwright_args()` helpers for launching Chrome with the extension loaded.
 - MIT License (`LICENSE`).
 - `CONTRIBUTING.md` with `uv` setup, test, and build instructions.
 - GitHub issue templates for bug reports and feature requests, and a pull request template.

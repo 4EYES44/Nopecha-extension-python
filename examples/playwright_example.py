@@ -8,7 +8,7 @@ Run:
     export NOPECHA_API_KEY="your-key"
     uv run python examples/playwright_example.py
 
-Or, once nopecha-extension>=0.0.3 is on PyPI:
+Or, install from PyPI:
     pip install playwright "nopecha-extension>=0.0.3"
     playwright install chromium
     python examples/playwright_example.py

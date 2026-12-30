@@ -7,7 +7,7 @@ Run:
     export NOPECHA_API_KEY="your-key"
     uv run python examples/botasaurus_example.py
 
-Or, once nopecha-extension>=0.0.3 is on PyPI:
+Or, install from PyPI:
     pip install botasaurus "nopecha-extension>=0.0.3"
     python examples/botasaurus_example.py
 

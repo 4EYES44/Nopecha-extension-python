@@ -7,7 +7,7 @@ Run:
     export NOPECHA_API_KEY="your-key"
     uv run python examples/selenium_example.py
 
-Or, once nopecha-extension>=0.0.3 is on PyPI:
+Or, install from PyPI:
     pip install selenium "nopecha-extension>=0.0.3"
     python examples/selenium_example.py
 
