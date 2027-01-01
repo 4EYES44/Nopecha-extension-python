@@ -784,6 +784,149 @@ class CliPatchTest(unittest.TestCase):
         self.assertTrue(report["errors"])
         self.assertTrue(unchanged)
 
+    def test_patch_diff_without_dry_run_reports_changes_and_redacts_keys(self):
+        old_key = "stored-old-secret-key"
+        new_key = "brand-new-secret-key"
+        manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+        manifest["nopecha"]["key"] = old_key
+        expected_changes = {
+            "hcaptcha_auto_open": {"before": False, "after": True},
+            "key": {"before": "<redacted>", "after": "<redacted>"},
+            "recaptcha_auto_open": {"before": False, "after": True},
+            "recaptcha_auto_solve": {"before": False, "after": True},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir, manifest)
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "--diff"],
+                self._cli_env(NOPECHA_API_KEY=new_key),
+            )
+            saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        report = json.loads(completed.stdout)
+        self.assertEqual(
+            report,
+            {
+                "modified": ["manifest.json"],
+                "skipped": [],
+                "errors": [],
+                "changes": expected_changes,
+            },
+        )
+        self.assertEqual(list(report["changes"]), sorted(expected_changes))
+        self.assertNotIn(old_key, completed.stdout)
+        self.assertNotIn(new_key, completed.stdout)
+        self.assertNotIn(old_key, completed.stderr)
+        self.assertNotIn(new_key, completed.stderr)
+        self.assertEqual(saved["nopecha"]["key"], new_key)
+
+    def test_patch_diff_with_dry_run_reports_exact_changes_without_writing(self):
+        new_key = "dry-run-diff-secret-key"
+        manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+        manifest["nopecha"].pop("key", None)
+        expected_changes = {
+            "disabled_hosts": {"before": [], "after": ["example.com"]},
+            "future_option": {"before": None, "after": "enabled"},
+            "hcaptcha_auto_open": {"before": False, "after": True},
+            "key": {"before": "<unset>", "after": "<redacted>"},
+            "recaptcha_auto_open": {"before": False, "after": True},
+            "recaptcha_auto_solve": {"before": False, "after": True},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir, manifest)
+            original = manifest_path.read_bytes()
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps(
+                    {
+                        "disabled_hosts": ["example.com"],
+                        "future_option": "enabled",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            completed = self._run_cli(
+                [
+                    "patch",
+                    str(extension_dir),
+                    "--dry-run",
+                    "--settings",
+                    str(settings_path),
+                    "--diff",
+                ],
+                self._cli_env(NOPECHA_API_KEY=new_key),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        report = json.loads(completed.stdout)
+        self.assertEqual(
+            report,
+            {
+                "modified": ["manifest.json"],
+                "skipped": [],
+                "errors": [],
+                "changes": expected_changes,
+            },
+        )
+        self.assertEqual(list(report["changes"]), sorted(expected_changes))
+        self.assertNotIn(new_key, completed.stdout)
+        self.assertNotIn(new_key, completed.stderr)
+        self.assertTrue(unchanged)
+
+    def test_patch_diff_reports_empty_changes_when_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            _make_extension(extension_dir)
+            env = self._cli_env(NOPECHA_API_KEY="already-applied-key")
+            first = self._run_cli(["patch", str(extension_dir)], env)
+            second = self._run_cli(["patch", str(extension_dir), "--diff"], env)
+
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(
+            json.loads(first.stdout),
+            {"modified": ["manifest.json"], "skipped": [], "errors": []},
+        )
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(
+            json.loads(second.stdout),
+            {
+                "modified": [],
+                "skipped": ["manifest.json"],
+                "errors": [],
+                "changes": {},
+            },
+        )
+        self.assertNotIn("already-applied-key", second.stdout)
+        self.assertNotIn("already-applied-key", second.stderr)
+
+    def test_patch_diff_reports_empty_changes_on_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp) / "missing"
+            extension_dir.mkdir()
+            completed = self._run_cli(
+                ["patch", str(extension_dir), "--diff"],
+                self._cli_env(NOPECHA_API_KEY="error-secret-key"),
+            )
+
+        self.assertEqual(completed.returncode, 1)
+        self.assertEqual(
+            json.loads(completed.stdout),
+            {
+                "modified": [],
+                "skipped": [],
+                "errors": ["manifest.json not found"],
+                "changes": {},
+            },
+        )
+        self.assertNotIn("error-secret-key", completed.stdout)
+        self.assertNotIn("error-secret-key", completed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,12 +7,14 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from collections.abc import Mapping
 from io import BytesIO
 from typing import Any, List, Protocol, TypedDict, TypeVar
+from urllib.parse import urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from requests import get as http_get
+import requests
 
 from chrome_extension_python import Extension, File, relative_path
 
@@ -33,6 +35,18 @@ _LATEST_RELEASE_API = (
     "https://api.github.com/repos/NopeCHALLC/nopecha-extension/releases/latest"
 )
 _VERSION_TAG_FORBIDDEN = frozenset("/\\?#")
+_REQUEST_TIMEOUT_SECONDS = 60
+_MAX_HTTP_ATTEMPTS = 3
+_RETRY_BACKOFF_SECONDS = 0.2
+_RETRYABLE_STATUS_CODES = frozenset({429})
+_RETRYABLE_NETWORK_ERRORS = (
+    requests.exceptions.Timeout,
+    requests.exceptions.ConnectionError,
+)
+_API_HOST = "api.github.com"
+_GITHUB_TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
+_USER_AGENT = "nopecha-extension-python"
+_CACHE_FALLBACK_STATUS_CODES = frozenset({403, 429})
 
 
 class AutomationBuildExtractError(ValueError):
@@ -109,15 +123,100 @@ class PatchReport(TypedDict):
     errors: List[str]
 
 
+def http_get(url: str, **kwargs: Any) -> Any:
+    """Perform an HTTP GET through ``requests.get`` (kept patchable for tests)."""
+    return requests.get(url, **kwargs)
+
+
+def _is_github_api_url(url: str) -> bool:
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return False
+    return (hostname or "").lower() == _API_HOST
+
+
+def _github_token() -> str | None:
+    for name in _GITHUB_TOKEN_ENV_VARS:
+        token = os.environ.get(name)
+        if isinstance(token, str) and token.strip() != "":
+            return token.strip()
+    return None
+
+
+def _request_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": _USER_AGENT}
+    if _is_github_api_url(url):
+        token = _github_token()
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _response_status_code(response: object, fallback: object = None) -> int | None:
+    for candidate in (response, fallback):
+        status = getattr(candidate, "status_code", None)
+        if isinstance(status, int):
+            return status
+    return None
+
+
+def _is_retryable_status_code(status: int | None) -> bool:
+    return status in _RETRYABLE_STATUS_CODES or (
+        isinstance(status, int) and 500 <= status < 600
+    )
+
+
+def _sleep_before_retry(attempt: int) -> None:
+    time.sleep(_RETRY_BACKOFF_SECONDS * (2 ** attempt))
+
+
+def _request_with_retry(url: str) -> Any:
+    headers = _request_headers(url)
+    for attempt in range(_MAX_HTTP_ATTEMPTS):
+        last_attempt = attempt + 1 >= _MAX_HTTP_ATTEMPTS
+        try:
+            response = http_get(
+                url, timeout=_REQUEST_TIMEOUT_SECONDS, headers=headers
+            )
+        except _RETRYABLE_NETWORK_ERRORS:
+            if last_attempt:
+                raise
+            _sleep_before_retry(attempt)
+            continue
+        try:
+            response.raise_for_status()
+        except requests.exceptions.HTTPError as exc:
+            status = _response_status_code(exc.response, response)
+            if not _is_retryable_status_code(status):
+                raise
+            if last_attempt:
+                raise
+            _sleep_before_retry(attempt)
+            continue
+        status = _response_status_code(response)
+        if isinstance(status, int) and status >= 400:
+            if _is_retryable_status_code(status):
+                if last_attempt:
+                    raise requests.exceptions.HTTPError(
+                        f"HTTP {status} for {url}", response=response
+                    )
+                _sleep_before_retry(attempt)
+                continue
+            raise requests.exceptions.HTTPError(
+                f"HTTP {status} for {url}", response=response
+            )
+        return response
+    raise AssertionError("HTTP retry loop exited without returning a response")
+
+
 def _fetch_bytes(url: str) -> bytes:
-    response = http_get(url, timeout=60)
-    response.raise_for_status()
+    response = _request_with_retry(url)
     return response.content
 
 
 def _fetch_json(url: str) -> dict[str, Any]:
-    response = http_get(url, timeout=60)
-    response.raise_for_status()
+    response = _request_with_retry(url)
     payload = response.json()
     if not isinstance(payload, dict):
         raise TypeError("GitHub release response must be a JSON object")
@@ -421,6 +520,17 @@ def download_automation_build(
     return absolute
 
 
+def _is_cache_lookup_fallback_error(exc: Exception) -> bool:
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = _response_status_code(exc.response)
+        if status is None:
+            return True
+        return status in _CACHE_FALLBACK_STATUS_CODES or (
+            isinstance(status, int) and 500 <= status < 600
+        )
+    return isinstance(exc, requests.exceptions.RequestException)
+
+
 def _manifest_read_error(exc: Exception) -> str:
     if isinstance(exc, FileNotFoundError):
         return "manifest.json not found"
@@ -585,7 +695,13 @@ class Nopecha(Extension):
         cached = self._cached_version_name()
         if cached is None:
             return True
-        return _normalized_version(cached) != _normalized_version(self._desired_tag())
+        try:
+            desired = self._desired_tag()
+        except requests.exceptions.RequestException as exc:
+            if self.force_update or not _is_cache_lookup_fallback_error(exc):
+                raise
+            return False
+        return _normalized_version(cached) != _normalized_version(desired)
 
     def _automation_zip_url(self) -> str:
         return _automation_zip_url_for_version(self.version)
