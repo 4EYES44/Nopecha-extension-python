@@ -1002,6 +1002,85 @@ class CliPatchTest(unittest.TestCase):
                     self.assertNotIn(secret, completed.stdout)
                     self.assertNotIn(secret, completed.stderr)
 
+    def test_patch_diff_skips_absent_to_empty_redacted_fields(self):
+        missing = object()
+        cases = (
+            ("keys absent -> []", missing, []),
+            ("keys absent -> empty string", missing, ""),
+            ("keys absent -> null", missing, None),
+            ("keys [] -> empty string", [], ""),
+            ("keys empty string -> []", "", []),
+        )
+        for name, old_keys, new_keys in cases:
+            with self.subTest(name):
+                manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+                nopecha = manifest["nopecha"]
+                nopecha["key"] = "same-key"
+                for field in list(nopecha):
+                    if field.endswith("_auto_solve") or field.endswith("_auto_open"):
+                        nopecha[field] = True
+                if old_keys is missing:
+                    nopecha.pop("keys", None)
+                else:
+                    nopecha["keys"] = old_keys
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir, manifest)
+                    settings_path = Path(tmp) / "settings.json"
+                    settings_path.write_text(
+                        json.dumps({"keys": new_keys}), encoding="utf-8"
+                    )
+                    completed = self._run_cli(
+                        [
+                            "patch",
+                            str(extension_dir),
+                            "--settings",
+                            str(settings_path),
+                            "--diff",
+                        ],
+                        self._cli_env(NOPECHA_API_KEY="same-key"),
+                    )
+                    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(
+                    json.loads(completed.stdout),
+                    {
+                        "modified": ["manifest.json"],
+                        "skipped": [],
+                        "errors": [],
+                        "changes": {},
+                    },
+                )
+                self.assertEqual(saved["nopecha"]["keys"], new_keys)
+
+    def test_nopecha_changes_skips_unset_to_unset_redacted_fields(self):
+        missing = object()
+        cases = (
+            ({}, {"key": ""}),
+            ({"key": ""}, {}),
+            ({}, {"key": None}),
+            ({"key": None}, {}),
+            ({"key": ""}, {"key": None}),
+            ({}, {"keys": []}),
+            ({"keys": []}, {}),
+            ({}, {"keys": ""}),
+            ({"keys": ""}, {}),
+            ({"keys": []}, {"keys": ""}),
+        )
+        for before, after in cases:
+            with self.subTest(before=before, after=after):
+                self.assertEqual(cli._nopecha_changes(before, after), {})
+        self.assertEqual(
+            cli._nopecha_changes({"key": "old-secret"}, {"key": "new-secret"}),
+            {"key": {"before": "<redacted>", "after": "<redacted>"}},
+        )
+        self.assertEqual(
+            cli._nopecha_changes({"keys": ["old-secret"]}, {"keys": ["new-secret"]}),
+            {"keys": {"before": "<redacted>", "after": "<redacted>"}},
+        )
+
     def test_patch_diff_skips_spurious_null_to_null_change(self):
         manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
         nopecha = manifest["nopecha"]

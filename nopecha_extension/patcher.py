@@ -166,10 +166,6 @@ def _response_status_code(response: object, fallback: object = None) -> int | No
     return None
 
 
-def _is_http_error_status(status: int | None) -> bool:
-    return isinstance(status, int) and status >= 400
-
-
 def _is_retryable_status_code(status: int | None) -> bool:
     return status in _RETRYABLE_STATUS_CODES or (
         isinstance(status, int) and 500 <= status < 600
@@ -212,20 +208,11 @@ def _request_with_retry(url: str) -> Any:
                 url, timeout=_REQUEST_TIMEOUT_SECONDS, headers=headers
             )
             response.raise_for_status()
-            status = _response_status_code(response)
-            if _is_http_error_status(status):
-                raise requests.exceptions.HTTPError(
-                    f"HTTP {status} for {url}", response=response
-                )
             return response
         except _REQUEST_RETRY_ERRORS as exc:
             if isinstance(exc, requests.exceptions.HTTPError):
                 status = _response_status_code(exc.response, response)
-                if (
-                    not _is_http_error_status(status)
-                    or not _is_retryable_status_code(status)
-                    or last_attempt
-                ):
+                if not _is_retryable_status_code(status) or last_attempt:
                     raise
                 source = exc.response if exc.response is not None else response
                 retry_after = (
@@ -636,6 +623,14 @@ class Nopecha(Extension):
             return parsed
         raise TypeError("manifest.json must contain a JSON object")
 
+    def _read_manifest_or_none(
+        self, relative_manifest_path: str = _MANIFEST_NAME
+    ) -> dict[str, Any] | None:
+        try:
+            return self._read_manifest(relative_manifest_path)
+        except _MANIFEST_READ_ERRORS:
+            return None
+
     def _write_manifest(self, manifest: dict[str, Any], relative_manifest_path: str = _MANIFEST_NAME) -> None:
         rendered = json.dumps(manifest, indent=2) + "\n"
         self.get_file(relative_manifest_path).write_contents(rendered)
@@ -701,9 +696,8 @@ class Nopecha(Extension):
         return True
 
     def _cached_version_name(self) -> str | None:
-        try:
-            manifest = self._read_manifest(_MANIFEST_NAME)
-        except _MANIFEST_READ_ERRORS:
+        manifest = self._read_manifest_or_none()
+        if manifest is None:
             return None
         name = manifest.get("version_name")
         if isinstance(name, str) and name.strip() != "":
@@ -735,11 +729,7 @@ class Nopecha(Extension):
         return _normalized_version(cached) != _normalized_version(desired)
 
     def _has_cached_manifest(self) -> bool:
-        try:
-            self._read_manifest(_MANIFEST_NAME)
-        except _MANIFEST_READ_ERRORS:
-            return False
-        return True
+        return self._read_manifest_or_none() is not None
 
     def _automation_zip_url(self) -> str:
         return _automation_zip_url_for_version(self.version)

@@ -149,15 +149,14 @@ def _nopecha_changes(before: Any, after: Any) -> dict[str, dict[str, Any]]:
             after_value = new_value if new_present else None
         if before_value is None and after_value is None:
             continue
+        if (
+            name in _REDACTED_FIELDS
+            and before_value == _UNSET
+            and after_value == _UNSET
+        ):
+            continue
         changes[name] = {"before": before_value, "after": after_value}
     return changes
-
-
-def _read_manifest_quietly(extension: patcher.Nopecha) -> dict[str, Any] | None:
-    try:
-        return extension._read_manifest(patcher._MANIFEST_NAME)
-    except patcher._MANIFEST_READ_ERRORS:
-        return None
 
 
 def _nopecha_settings_from(manifest: dict[str, Any] | None) -> Any:
@@ -177,7 +176,7 @@ def _run_patch(args: argparse.Namespace) -> dict[str, Any]:
         settings=settings,
     )
     before_manifest = (
-        _read_manifest_quietly(extension) if args.diff else None
+        extension._read_manifest_or_none() if args.diff else None
     )
     updated: dict[str, Any] | None = None
     if args.dry_run:
