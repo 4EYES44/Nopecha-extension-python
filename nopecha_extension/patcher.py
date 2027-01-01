@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import shutil
 import sys
@@ -42,11 +43,15 @@ _RETRYABLE_STATUS_CODES = frozenset({429})
 _RETRYABLE_NETWORK_ERRORS = (
     requests.exceptions.Timeout,
     requests.exceptions.ConnectionError,
+    requests.exceptions.ChunkedEncodingError,
 )
+_REQUEST_RETRY_ERRORS = _RETRYABLE_NETWORK_ERRORS + (
+    requests.exceptions.HTTPError,
+)
+_MAX_RETRY_AFTER_SECONDS = 60
 _API_HOST = "api.github.com"
 _GITHUB_TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
 _USER_AGENT = "nopecha-extension-python"
-_CACHE_FALLBACK_STATUS_CODES = frozenset({403, 429})
 
 
 class AutomationBuildExtractError(ValueError):
@@ -161,52 +166,76 @@ def _response_status_code(response: object, fallback: object = None) -> int | No
     return None
 
 
+def _is_http_error_status(status: int | None) -> bool:
+    return isinstance(status, int) and status >= 400
+
+
 def _is_retryable_status_code(status: int | None) -> bool:
     return status in _RETRYABLE_STATUS_CODES or (
         isinstance(status, int) and 500 <= status < 600
     )
 
 
-def _sleep_before_retry(attempt: int) -> None:
-    time.sleep(_RETRY_BACKOFF_SECONDS * (2 ** attempt))
+def _retry_after_seconds(response: object) -> float | None:
+    headers = getattr(response, "headers", None)
+    getter = getattr(headers, "get", None)
+    if not callable(getter):
+        return None
+    value = getter("Retry-After")
+    if value is None:
+        value = getter("retry-after")
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(seconds, float(_MAX_RETRY_AFTER_SECONDS))
+
+
+def _sleep_before_retry(attempt: int, retry_after: float | None = None) -> None:
+    if retry_after is not None:
+        time.sleep(retry_after)
+    else:
+        time.sleep(_RETRY_BACKOFF_SECONDS * (2 ** attempt))
 
 
 def _request_with_retry(url: str) -> Any:
     headers = _request_headers(url)
     for attempt in range(_MAX_HTTP_ATTEMPTS):
         last_attempt = attempt + 1 >= _MAX_HTTP_ATTEMPTS
+        response: Any = None
         try:
             response = http_get(
                 url, timeout=_REQUEST_TIMEOUT_SECONDS, headers=headers
             )
-        except _RETRYABLE_NETWORK_ERRORS:
-            if last_attempt:
-                raise
-            _sleep_before_retry(attempt)
-            continue
-        try:
             response.raise_for_status()
-        except requests.exceptions.HTTPError as exc:
-            status = _response_status_code(exc.response, response)
-            if not _is_retryable_status_code(status):
-                raise
-            if last_attempt:
-                raise
-            _sleep_before_retry(attempt)
-            continue
-        status = _response_status_code(response)
-        if isinstance(status, int) and status >= 400:
-            if _is_retryable_status_code(status):
+            status = _response_status_code(response)
+            if _is_http_error_status(status):
+                raise requests.exceptions.HTTPError(
+                    f"HTTP {status} for {url}", response=response
+                )
+            return response
+        except _REQUEST_RETRY_ERRORS as exc:
+            if isinstance(exc, requests.exceptions.HTTPError):
+                status = _response_status_code(exc.response, response)
+                if (
+                    not _is_http_error_status(status)
+                    or not _is_retryable_status_code(status)
+                    or last_attempt
+                ):
+                    raise
+                source = exc.response if exc.response is not None else response
+                retry_after = (
+                    _retry_after_seconds(source) if status == 429 else None
+                )
+            else:
                 if last_attempt:
-                    raise requests.exceptions.HTTPError(
-                        f"HTTP {status} for {url}", response=response
-                    )
-                _sleep_before_retry(attempt)
-                continue
-            raise requests.exceptions.HTTPError(
-                f"HTTP {status} for {url}", response=response
-            )
-        return response
+                    raise
+                retry_after = None
+            _sleep_before_retry(attempt, retry_after)
     raise AssertionError("HTTP retry loop exited without returning a response")
 
 
@@ -523,12 +552,8 @@ def download_automation_build(
 def _is_cache_lookup_fallback_error(exc: Exception) -> bool:
     if isinstance(exc, requests.exceptions.HTTPError):
         status = _response_status_code(exc.response)
-        if status is None:
-            return True
-        return status in _CACHE_FALLBACK_STATUS_CODES or (
-            isinstance(status, int) and 500 <= status < 600
-        )
-    return isinstance(exc, requests.exceptions.RequestException)
+        return status == 403 or _is_retryable_status_code(status)
+    return isinstance(exc, _RETRYABLE_NETWORK_ERRORS)
 
 
 def _manifest_read_error(exc: Exception) -> str:
@@ -634,6 +659,20 @@ class Nopecha(Extension):
             return report, None
         return report, updated
 
+    def _apply_update(
+        self, api_key: str | None
+    ) -> tuple[PatchReport, dict[str, Any] | None]:
+        report, updated = self._plan_update(api_key)
+        if updated is None:
+            return report, None
+        try:
+            self._write_manifest(updated)
+        except OSError as exc:
+            report["errors"].append(f"Failed to write manifest.json: {exc}")
+            return report, None
+        report["modified"].append(_MANIFEST_NAME)
+        return report, updated
+
     def update_files(self, api_key: str | None = None) -> PatchReport:
         """Write the API key, enable captcha types, and apply ``settings``.
 
@@ -642,15 +681,7 @@ class Nopecha(Extension):
         file untouched. ``manifest.json`` is listed in ``modified`` only after
         a successful write.
         """
-        report, updated = self._plan_update(api_key)
-        if updated is None:
-            return report
-        try:
-            self._write_manifest(updated)
-        except OSError as exc:
-            report["errors"].append(f"Failed to write manifest.json: {exc}")
-            return report
-        report["modified"].append(_MANIFEST_NAME)
+        report, _ = self._apply_update(api_key)
         return report
 
     def quick_patch_file(self, path: str = _MANIFEST_NAME, api_key: str | None = None) -> bool:
@@ -703,6 +734,13 @@ class Nopecha(Extension):
             return False
         return _normalized_version(cached) != _normalized_version(desired)
 
+    def _has_cached_manifest(self) -> bool:
+        try:
+            self._read_manifest(_MANIFEST_NAME)
+        except _MANIFEST_READ_ERRORS:
+            return False
+        return True
+
     def _automation_zip_url(self) -> str:
         return _automation_zip_url_for_version(self.version)
 
@@ -728,7 +766,15 @@ class Nopecha(Extension):
             or self.force_update
             or self._cache_is_stale()
         ):
-            self.download()
+            try:
+                self.download()
+            except requests.exceptions.RequestException as exc:
+                if (
+                    self.force_update
+                    or not _is_cache_lookup_fallback_error(exc)
+                    or not self._has_cached_manifest()
+                ):
+                    raise
             manifest_path = os.path.join(self.extension_absolute_path, _MANIFEST_NAME)
         if not os.path.isfile(manifest_path):
             raise FileNotFoundError(manifest_path)

@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- HTTP retry with exponential backoff for transient network errors (`Timeout`, `ConnectionError`, `ChunkedEncodingError`) and HTTP `429`/`5xx` responses during Automation Build downloads, honoring numeric `Retry-After` headers on `429`.
+- `GITHUB_TOKEN` / `GH_TOKEN` bearer auth for `api.github.com` requests and a `User-Agent` header on all download requests.
+- Cached-build fallback when the latest-release staleness check or download is rate-limited or fails transiently, including when the cached manifest has no `version_name`.
+- `--diff` flag for `nopecha-extension patch` (with and without `--dry-run`) that reports sorted `manifest["nopecha"]` changes (`before`/`after`) with the `key` and `keys` fields redacted.
+
+### Fixed
+- `load()` no longer crashes when GitHub's latest-release API is rate-limited and a valid cached Automation Build already exists.
+
 ## 0.0.3 - 2026-12-30
 
 ### Added

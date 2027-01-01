@@ -11,7 +11,7 @@ from . import patcher
 _DEFAULT_DOWNLOAD_DIR = os.path.join("extensions", "NopeCHA")
 _REDACTED = "<redacted>"
 _UNSET = "<unset>"
-_REDACTED_FIELDS = frozenset({"key"})
+_REDACTED_FIELDS = frozenset({"key", "keys"})
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -78,7 +78,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Include changed manifest['nopecha'] fields in the JSON report "
-            '(the key field is redacted)'
+            '(key and keys fields are redacted)'
         ),
     )
     return parser
@@ -121,7 +121,7 @@ def _json_values_equal(left: Any, right: Any) -> bool:
 
 
 def _redacted_field_value(value: Any) -> str:
-    if value is None or value == "":
+    if value is None or value == "" or value == []:
         return _UNSET
     return _REDACTED
 
@@ -138,15 +138,18 @@ def _nopecha_changes(before: Any, after: Any) -> dict[str, dict[str, Any]]:
         if old_present == new_present and _json_values_equal(old_value, new_value):
             continue
         if name in _REDACTED_FIELDS:
-            changes[name] = {
-                "before": _redacted_field_value(old_value) if old_present else _UNSET,
-                "after": _redacted_field_value(new_value) if new_present else _UNSET,
-            }
+            before_value: Any = (
+                _redacted_field_value(old_value) if old_present else _UNSET
+            )
+            after_value: Any = (
+                _redacted_field_value(new_value) if new_present else _UNSET
+            )
         else:
-            changes[name] = {
-                "before": old_value if old_present else None,
-                "after": new_value if new_present else None,
-            }
+            before_value = old_value if old_present else None
+            after_value = new_value if new_present else None
+        if before_value is None and after_value is None:
+            continue
+        changes[name] = {"before": before_value, "after": after_value}
     return changes
 
 
@@ -182,23 +185,15 @@ def _run_patch(args: argparse.Namespace) -> dict[str, Any]:
         if updated is not None:
             report["modified"].append(patcher._MANIFEST_NAME)
     else:
-        report = extension.update_files()
+        report, updated = extension._apply_update(None)
     if not args.diff:
         return report
     changes: dict[str, dict[str, Any]] = {}
-    if not report["errors"]:
-        if args.dry_run:
-            if updated is not None:
-                changes = _nopecha_changes(
-                    _nopecha_settings_from(before_manifest),
-                    updated.get("nopecha"),
-                )
-        elif report["modified"]:
-            after_manifest = _read_manifest_quietly(extension)
-            changes = _nopecha_changes(
-                _nopecha_settings_from(before_manifest),
-                _nopecha_settings_from(after_manifest),
-            )
+    if not report["errors"] and updated is not None:
+        changes = _nopecha_changes(
+            _nopecha_settings_from(before_manifest),
+            updated.get("nopecha"),
+        )
     output: dict[str, Any] = dict(report)
     output["changes"] = changes
     return output

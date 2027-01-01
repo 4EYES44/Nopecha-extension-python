@@ -22,7 +22,7 @@ ext = Nopecha(
 
 If you omit `extension_path`, `load()` downloads `chromium_automation.zip` from NopeCHA GitHub releases into `extensions/NopeCHA` and re-downloads when `manifest["version_name"]` differs from the latest release tag. Pass `version="0.6.1"` to pin a tag. A user-supplied Extension Directory is never overwritten by a download.
 
-Downloads retry transient network errors (`Timeout`, `ConnectionError`) and retryable HTTP status codes (`429` and `5xx`) up to 3 attempts total with exponential backoff; non-retryable `4xx` responses fail immediately. Every request sends a `User-Agent` header. When `GITHUB_TOKEN` or `GH_TOKEN` is set, requests to `api.github.com` also send `Authorization: Bearer <token>`. If a valid cached `manifest.json` already exists and `force_update` is false, a rate-limit (`403`/`429`) or transient failure from the latest-release check falls back to the cached build instead of failing `load()`; a missing cache or `force_update=True` still raises.
+Downloads retry transient network errors (`Timeout`, `ConnectionError`, `ChunkedEncodingError`) and retryable HTTP status codes (`429` and `5xx`) up to 3 attempts total with exponential backoff; numeric `Retry-After` headers on `429` are honored and capped at 60 seconds, and non-retryable `4xx` responses fail immediately. Every request sends a `User-Agent` header. When `GITHUB_TOKEN` or `GH_TOKEN` is set, requests to `api.github.com` also send `Authorization: Bearer <token>`. If a valid cached `manifest.json` already exists and `force_update` is false, a rate-limit (`403`/`429`) or transient failure from the latest-release check or download falls back to the cached build instead of failing `load()`; a missing or invalid cache or `force_update=True` still raises.
 
 The API key stays in the process. `load()` does not call `chrome_extension_python`'s storage writer, so the key is not saved in `site-packages/chrome_extension_python/package_storage.json`.
 
@@ -176,7 +176,7 @@ nopecha-extension patch path/to/chromium_automation --settings settings.json
 
 `--key-env` defaults to `NOPECHA_API_KEY` and cannot be combined with `--key-stdin`. A missing environment variable or empty key prints an error to stderr and exits with status 2 without modifying the manifest. Invalid settings JSON (including the non-standard `NaN` and `Infinity` constants), an unreadable settings file, or a settings file that is not a JSON object also exits with status 2. Manifest read or write errors exit with status 1.
 
-`--diff` is opt-in and works with or without `--dry-run`. It adds a `"changes"` object to the JSON report listing only changed keys inside `manifest["nopecha"]`, sorted by key name, where each entry is `{"before": <old>, "after": <new>}` (`null` when the key was absent). The `"key"` field is always redacted: `"<unset>"` for a missing or empty key and `"<redacted>"` for a non-empty key, so neither the old nor the new API key appears in output. When `manifest.json` is skipped or the run reports errors, `"changes"` is `{}`. Without `--diff`, the output keeps the original `modified`, `skipped`, and `errors` keys only. Example output:
+`--diff` is opt-in and works with or without `--dry-run`. It adds a `"changes"` object to the JSON report listing only changed keys inside `manifest["nopecha"]`, sorted by key name, where each entry is `{"before": <old>, "after": <new>}` (`null` when the key was absent). The `"key"` and `"keys"` fields are always redacted: `"<unset>"` for a missing, empty, or empty-list value and `"<redacted>"` for a non-empty value, so no API key from either field appears in output. When `manifest.json` is skipped or the run reports errors, `"changes"` is `{}`. Without `--diff`, the output keeps the original `modified`, `skipped`, and `errors` keys only. Example output:
 
 ```json
 {
@@ -212,7 +212,7 @@ Automation Build downloads use GitHub endpoints, and anonymous requests to `api.
 - Download once with `nopecha-extension download --out path/to/chromium_automation` and pass `extension_path=path/to/chromium_automation` (or reuse that cache directory) in later runs.
 - Set `GITHUB_TOKEN` (or `GH_TOKEN`) to a GitHub token so requests to `api.github.com` send `Authorization: Bearer <token>` and get a higher rate limit.
 
-If a valid cached `manifest.json` exists and `force_update` is false, `load()` falls back to that cache when the latest-release check hits a `403`/`429` rate limit or a transient network/HTTP error. Downloads retry `Timeout`/`ConnectionError` and HTTP `429`/`5xx` responses up to 3 attempts with exponential backoff; `force_update=True` or a missing cache still raises on failure.
+If a valid cached `manifest.json` exists and `force_update` is false, `load()` falls back to that cache when the latest-release check or download fails with a `403`/`429` rate limit or a transient network error (`Timeout`, `ConnectionError`, `ChunkedEncodingError`), even if the cached manifest has no `version_name`. Downloads retry transient network errors and HTTP `429`/`5xx` responses up to 3 attempts with exponential backoff, honoring a numeric `Retry-After` header on `429` (capped at 60 seconds); `force_update=True`, a missing cache, or an invalid cached manifest still raises on failure.
 
 ## Troubleshooting
 

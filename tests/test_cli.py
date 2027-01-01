@@ -927,6 +927,165 @@ class CliPatchTest(unittest.TestCase):
         self.assertNotIn("error-secret-key", completed.stdout)
         self.assertNotIn("error-secret-key", completed.stderr)
 
+    def test_patch_diff_redacts_keys_field_secrets(self):
+        missing = object()
+        cases = (
+            ("missing -> secret", missing, ["new-list-secret"], "<unset>", "<redacted>"),
+            ("none -> secret", None, ["new-list-secret"], "<unset>", "<redacted>"),
+            ("empty string -> secret", "", ["new-list-secret"], "<unset>", "<redacted>"),
+            ("empty list -> secret", [], ["new-list-secret"], "<unset>", "<redacted>"),
+            (
+                "secret -> secret",
+                ["old-list-secret"],
+                ["new-list-secret"],
+                "<redacted>",
+                "<redacted>",
+            ),
+            (
+                "secret -> empty list",
+                ["old-list-secret"],
+                [],
+                "<redacted>",
+                "<unset>",
+            ),
+        )
+        for name, old_keys, new_keys, expected_before, expected_after in cases:
+            with self.subTest(name):
+                manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+                nopecha = manifest["nopecha"]
+                nopecha["key"] = "same-key"
+                for field in list(nopecha):
+                    if field.endswith("_auto_solve") or field.endswith("_auto_open"):
+                        nopecha[field] = True
+                if old_keys is missing:
+                    nopecha.pop("keys", None)
+                else:
+                    nopecha["keys"] = old_keys
+                with tempfile.TemporaryDirectory() as tmp:
+                    extension_dir = Path(tmp)
+                    manifest_path = _make_extension(extension_dir, manifest)
+                    settings_path = Path(tmp) / "settings.json"
+                    settings_path.write_text(
+                        json.dumps({"keys": new_keys}), encoding="utf-8"
+                    )
+                    completed = self._run_cli(
+                        [
+                            "patch",
+                            str(extension_dir),
+                            "--settings",
+                            str(settings_path),
+                            "--diff",
+                        ],
+                        self._cli_env(NOPECHA_API_KEY="same-key"),
+                    )
+                    saved = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(completed.stderr, "")
+                report = json.loads(completed.stdout)
+                self.assertEqual(
+                    report,
+                    {
+                        "modified": ["manifest.json"],
+                        "skipped": [],
+                        "errors": [],
+                        "changes": {
+                            "keys": {
+                                "before": expected_before,
+                                "after": expected_after,
+                            }
+                        },
+                    },
+                )
+                self.assertEqual(saved["nopecha"]["keys"], new_keys)
+                for secret in ("old-list-secret", "new-list-secret"):
+                    self.assertNotIn(secret, completed.stdout)
+                    self.assertNotIn(secret, completed.stderr)
+
+    def test_patch_diff_skips_spurious_null_to_null_change(self):
+        manifest = json.loads(json.dumps(AUTOMATION_MANIFEST))
+        nopecha = manifest["nopecha"]
+        nopecha["key"] = "same-key"
+        for field in list(nopecha):
+            if field.endswith("_auto_solve") or field.endswith("_auto_open"):
+                nopecha[field] = True
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            manifest_path = _make_extension(extension_dir, manifest)
+            original = manifest_path.read_bytes()
+            settings_path = Path(tmp) / "settings.json"
+            settings_path.write_text(
+                json.dumps({"future_option": None}), encoding="utf-8"
+            )
+            completed = self._run_cli(
+                [
+                    "patch",
+                    str(extension_dir),
+                    "--dry-run",
+                    "--settings",
+                    str(settings_path),
+                    "--diff",
+                ],
+                self._cli_env(NOPECHA_API_KEY="same-key"),
+            )
+            unchanged = manifest_path.read_bytes() == original
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        self.assertEqual(
+            json.loads(completed.stdout),
+            {
+                "modified": ["manifest.json"],
+                "skipped": [],
+                "errors": [],
+                "changes": {},
+            },
+        )
+        self.assertTrue(unchanged)
+
+    def test_patch_diff_does_not_reread_manifest_after_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            extension_dir = Path(tmp)
+            _make_extension(extension_dir)
+            original_write = cli.patcher.Nopecha._write_manifest
+            original_read = cli.patcher.Nopecha._read_manifest
+            state = {"written": False, "reads_after_write": 0}
+
+            def counting_write(self, *args, **kwargs):
+                result = original_write(self, *args, **kwargs)
+                state["written"] = True
+                return result
+
+            def counting_read(self, *args, **kwargs):
+                if state["written"]:
+                    state["reads_after_write"] += 1
+                return original_read(self, *args, **kwargs)
+
+            stdout = StringIO()
+            stderr = StringIO()
+            env = self._cli_env(NOPECHA_API_KEY="planned-secret-key")
+            with patch.dict(os.environ, env), patch.object(
+                cli.patcher.Nopecha, "_write_manifest", counting_write
+            ), patch.object(
+                cli.patcher.Nopecha, "_read_manifest", counting_read
+            ), redirect_stdout(stdout), redirect_stderr(stderr):
+                code = cli.main(["patch", str(extension_dir), "--diff"])
+            output = stdout.getvalue()
+            error_output = stderr.getvalue()
+            report = json.loads(output)
+
+        self.assertEqual(code, 0, error_output)
+        self.assertEqual(error_output, "")
+        self.assertTrue(state["written"])
+        self.assertEqual(state["reads_after_write"], 0)
+        self.assertEqual(report["modified"], ["manifest.json"])
+        self.assertEqual(
+            report["changes"]["key"],
+            {"before": "<unset>", "after": "<redacted>"},
+        )
+        self.assertNotIn("planned-secret-key", output)
+        self.assertNotIn("planned-secret-key", error_output)
+
 
 if __name__ == "__main__":
     unittest.main()
