@@ -14,7 +14,10 @@ Or, install from PyPI:
     python examples/playwright_example.py
 
 Set NOPECHA_EXTENSION_PATH to an unpacked Automation Build directory to skip
-the download. Chromium loads extensions only in a persistent context.
+the download. Chromium loads extensions only in a persistent context. Keep
+channel="chromium" (Playwright's bundled Chromium): branded Google Chrome 137+
+ignores --load-extension, so channel="chrome" silently fails to load the
+extension. Chrome for Testing still honors the flag.
 
 The extension directory, including one set via NOPECHA_EXTENSION_PATH, is
 patched in place and its manifest.json will contain the written API key. Do
@@ -40,7 +43,7 @@ def main() -> None:
         with tempfile.TemporaryDirectory() as user_data_dir:
             context = p.chromium.launch_persistent_context(
                 user_data_dir,
-                channel="chromium",
+                channel="chromium",  # bundled Chromium; "chrome" ignores --load-extension
                 headless=False,
                 args=[
                     f"--disable-extensions-except={extension_dir}",

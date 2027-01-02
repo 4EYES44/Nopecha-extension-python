@@ -20,16 +20,19 @@ ext = Nopecha(
 )
 ```
 
-If you omit `extension_path`, `load()` downloads `chromium_automation.zip` from NopeCHA GitHub releases into `extensions/NopeCHA` and re-downloads when `manifest["version_name"]` differs from the latest release tag. Pass `version="0.6.1"` to pin a tag. A user-supplied Extension Directory is never overwritten by a download.
+If you omit `extension_path`, `load()` downloads `chromium_automation.zip` from NopeCHA GitHub releases into `extensions/NopeCHA` and re-downloads when `manifest["version_name"]` differs from the latest release tag. Pass `version="0.6.1"` to pin a tag; pin a release in production when you need a known manifest layout, since the default tracks the latest release. A user-supplied Extension Directory is never overwritten by a download.
 
 Downloads retry transient network errors (`Timeout`, `ConnectionError`, `ChunkedEncodingError`) and retryable HTTP status codes (`429` and `5xx`) up to 3 attempts total with exponential backoff; numeric `Retry-After` headers on `429` are honored and capped at 60 seconds, and non-retryable `4xx` responses fail immediately. Every request sends a `User-Agent` header. When `GITHUB_TOKEN` or `GH_TOKEN` is set, requests to `api.github.com` also send `Authorization: Bearer <token>`. If a valid cached `manifest.json` already exists and `force_update` is false, a rate-limit (`403`/`429`) or transient failure from the latest-release check or download falls back to the cached build instead of failing `load()`; a missing or invalid cache or `force_update=True` still raises.
 
 The API key stays in the process. `load()` does not call `chrome_extension_python`'s storage writer, so the key is not saved in `site-packages/chrome_extension_python/package_storage.json`.
 
+The API key is written in plaintext to `manifest["nopecha"]["key"]` in the Extension Directory's `manifest.json` and stays on disk after the process exits. `load()` does not call `chrome_extension_python`'s storage writer, so the key is not also saved in `site-packages/chrome_extension_python/package_storage.json`.
+
 ## Requirements
 
 - Python 3.8 or newer.
 - One browser driver, installed separately, depending on how you launch Chrome: [Botasaurus](https://github.com/omkarcloud/botasaurus) (`pip install botasaurus`), [Selenium](https://www.selenium.dev/) (`pip install selenium`), or [Playwright](https://playwright.dev/python/) (`pip install playwright && playwright install chromium`).
+- A Chromium-based browser that honors `--load-extension`: Chromium or Chrome for Testing. Branded Google Chrome 137+ does not accept `--load-extension`, so extensions silently fail to load there. With Playwright, keep `channel="chromium"`; with Selenium or Botasaurus, use a Chromium or Chrome for Testing binary.
 
 The package is published on [PyPI](https://pypi.org/project/nopecha-extension/):
 
@@ -114,7 +117,9 @@ driver.get("https://example.com/")
 
 ## Load it in Playwright
 
-Chromium loads extensions only in a persistent context launched in headful mode. `playwright_args()` downloads and patches the Automation Build if needed and returns the two extension flags for `launch_persistent_context`. `playwright` does not need to be installed for this call; only for the surrounding browser code.
+Chromium loads extensions only in a persistent context. `playwright_args()` downloads and patches the Automation Build if needed and returns the two extension flags for `launch_persistent_context`. `playwright` does not need to be installed for this call; only for the surrounding browser code.
+
+Keep `channel="chromium"` in the Playwright snippet: it selects Playwright's bundled Chromium, which also supports extensions in Chromium's new headless mode. Branded Google Chrome 137+ ignores `--load-extension`, so switching to `channel="chrome"` makes the extension silently fail to load while the browser otherwise works; Chrome for Testing still honors the flag.
 
 ```python
 from playwright.sync_api import sync_playwright
@@ -126,7 +131,7 @@ ext = Nopecha()
 with sync_playwright() as p:
     context = p.chromium.launch_persistent_context(
         "",
-        channel="chromium",
+        channel="chromium",  # bundled Chromium; "chrome" ignores --load-extension
         headless=False,
         args=ext.playwright_args(),
     )
@@ -218,7 +223,8 @@ If a valid cached `manifest.json` exists and `force_update` is false, `load()` f
 
 - `ValueError: api_key must be a non-empty string` — either an explicit `api_key` is blank or not a string (even when `NOPECHA_API_KEY` is set), or `api_key` was omitted/`None` and `NOPECHA_API_KEY` is unset or blank. Export a real key (`export NOPECHA_API_KEY="..."`) before constructing `Nopecha` or pass a real `api_key=...`.
 - `FileNotFoundError` from `load()` — the Extension Directory you supplied has no `manifest.json`. Point `extension_path` at the folder that directly contains `manifest.json`; unzipping sometimes creates a nested folder.
-- The extension does not load in headless Chrome — Chromium's old headless mode ignores extensions. Run headful (drop `--headless` in Selenium, use `headless=False` in Playwright).
+- The extension does not load in headless Chrome — the headless shell ignores extensions. Run headful (drop `--headless` in Selenium, use `headless=False` in Playwright) or, in Playwright, keep `channel="chromium"` to use Chromium's new headless mode.
+- The extension does not load in Playwright with `channel="chrome"` — branded Google Chrome 137+ ignores `--load-extension`; keep `channel="chromium"` (Playwright's bundled Chromium) or use Chrome for Testing.
 - The Automation Build download fails — `load()` without `extension_path` fetches the zip from GitHub releases, which requires network access to `github.com`. Download `chromium_automation.zip` manually, unzip it as shown above, and pass `extension_path` instead.
 - The key is written but captchas are not solved — confirm `manifest["nopecha"]["key"]` in the Extension Directory's `manifest.json` holds your key, confirm the extension appears at `chrome://extensions`, and confirm the key is active on your NopeCHA dashboard. This package only writes the Nopecha Manifest Config; solving runs on NopeCHA's servers.
 
